@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import httpx
 import pytest
@@ -13,7 +14,12 @@ from entsearch.answer import (
     get_answer_generator,
 )
 from entsearch.config import Settings
-from entsearch.embeddings import HashingEmbedder, OpenRouterEmbedder, get_embedder
+from entsearch.embeddings import (
+    HashingEmbedder,
+    OpenRouterEmbedder,
+    SentenceTransformersEmbedder,
+    get_embedder,
+)
 from entsearch.openrouter import (
     OpenRouterClient,
     OpenRouterError,
@@ -338,4 +344,83 @@ def test_embedder_rejects_dimension_mismatch() -> None:
     embedder = OpenRouterEmbedder(WrongDimClient(), model="test/model", dim=3)
     with pytest.raises(OpenRouterError, match="returned 2 dimensions, expected 3"):
         embedder.embed_documents(["hello"])
+
+
+def test_sentence_transformers_embedder_encodes_locally(monkeypatch) -> None:
+    import entsearch.embeddings as embeddings_mod
+
+    created: dict[str, object] = {}
+
+    class FakeSentenceTransformer:
+        def __init__(self, model: str) -> None:
+            created["model"] = model
+            created["calls"] = []
+
+        def get_sentence_embedding_dimension(self) -> int:
+            return 3
+
+        def encode(self, texts, **kwargs):
+            created["calls"].append((list(texts), kwargs))  # type: ignore[union-attr]
+            return [[1.0, 0.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(
+        embeddings_mod, "_sentence_transformer_class", lambda: FakeSentenceTransformer
+    )
+    embedder = SentenceTransformersEmbedder(
+        model="sentence-transformers/all-MiniLM-L6-v2", batch_size=16
+    )
+
+    assert embedder.dim == 3
+    assert embedder.name == "sentence-transformers:all-MiniLM-L6-v2:3"
+    assert embedder.embed_documents(["one", "two"]) == [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+    assert embedder.embed_query("query") == [1.0, 0.0, 0.0]
+
+    texts, kwargs = created["calls"][-1]  # type: ignore[index]
+    assert texts == ["query"]
+    assert kwargs["normalize_embeddings"] is True
+    assert kwargs["convert_to_numpy"] is True
+    assert kwargs["batch_size"] == 16
+
+
+def test_get_embedder_builds_sentence_transformers_embedder(monkeypatch) -> None:
+    import entsearch.embeddings as embeddings_mod
+
+    created: dict[str, object] = {}
+
+    class FakeSentenceTransformer:
+        def __init__(self, model: str, device: str | None = None) -> None:
+            created["model"] = model
+            created["device"] = device
+
+        def get_sentence_embedding_dimension(self) -> int:
+            return 384
+
+        def encode(self, texts, **kwargs):
+            return [[0.0] * 384 for _ in texts]
+
+    monkeypatch.setattr(
+        embeddings_mod, "_sentence_transformer_class", lambda: FakeSentenceTransformer
+    )
+    settings = Settings(
+        _env_file=None,
+        embedding_provider="sentence-transformers",
+        embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+        embedding_batch_size=8,
+        embedding_device="cpu",
+    )
+
+    embedder = get_embedder(settings)
+
+    assert isinstance(embedder, SentenceTransformersEmbedder)
+    assert embedder.name == "sentence-transformers:all-MiniLM-L6-v2:384"
+    assert len(embedder.embed_query("hello")) == 384
+    assert created == {"model": "sentence-transformers/all-MiniLM-L6-v2", "device": "cpu"}
+
+
+def test_sentence_transformers_missing_extra_raises_actionable_error(monkeypatch) -> None:
+    import entsearch.embeddings as embeddings_mod
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+    with pytest.raises(RuntimeError, match="uv sync --extra local"):
+        embeddings_mod._sentence_transformer_class()
 

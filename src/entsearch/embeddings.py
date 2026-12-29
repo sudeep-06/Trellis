@@ -1,9 +1,11 @@
 """Embeddings.
 
 Production path: OpenRouter's embeddings endpoint (default `openai/text-embedding-3-large`,
-3072 dimensions). Offline path: a deterministic hashing embedder so ingestion, retrieval and
-tests run with no key and no network. The hashing embedder is lexical; use it for plumbing,
-not for semantic quality.
+3072 dimensions). Optional local semantic path: sentence-transformers
+(`EMBEDDING_PROVIDER=sentence-transformers`, default `all-MiniLM-L6-v2`, 384 dimensions).
+Offline fallback: a deterministic hashing embedder so ingestion, retrieval and tests run
+with no key and no network. The hashing embedder is lexical; use it for plumbing, not for
+semantic quality.
 """
 
 from __future__ import annotations
@@ -61,6 +63,58 @@ class OpenRouterEmbedder:
         return self._embed([text])[0]
 
 
+def _sentence_transformer_class():
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError as exc:
+        raise RuntimeError(
+            "sentence-transformers is required for EMBEDDING_PROVIDER=sentence-transformers. "
+            "Install it with `uv sync --extra local` (or `uv pip install sentence-transformers`)."
+        ) from exc
+    return SentenceTransformer
+
+
+class SentenceTransformersEmbedder:
+    """Local sentence-transformers model. No API key; runs locally after a one-time download."""
+
+    def __init__(
+        self,
+        model: str = "all-MiniLM-L6-v2",
+        *,
+        batch_size: int = 64,
+        device: str = "",
+    ) -> None:
+        self.model = model
+        encoder_cls = _sentence_transformer_class()
+        self._encoder = encoder_cls(model, device=device) if device else encoder_cls(model)
+        dim_getter = getattr(self._encoder, "get_embedding_dimension", None)
+        if dim_getter is None:
+            dim_getter = self._encoder.get_sentence_embedding_dimension
+        dim = dim_getter()
+        if not dim:
+            raise RuntimeError(f"could not determine embedding dimension for {model}")
+        self.dim = int(dim)
+        self.batch_size = max(1, batch_size)
+        short_model = model.rsplit("/", 1)[-1]
+        self.name = f"sentence-transformers:{short_model}:{self.dim}"
+
+    def _encode(self, texts: list[str]) -> list[list[float]]:
+        vectors = self._encoder.encode(
+            texts,
+            batch_size=self.batch_size,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+        )
+        return [[float(value) for value in row] for row in vectors]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._encode(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._encode([text])[0]
+
+
 class HashingEmbedder:
     """Signed feature hashing over unigrams and bigrams. No model download, no network."""
 
@@ -96,5 +150,11 @@ def get_embedder(settings: Settings, *, client: OpenRouterClient | None = None) 
             model=settings.embedding_model,
             dim=settings.embedding_dim,
             batch_size=settings.embedding_batch_size,
+        )
+    if provider == "sentence-transformers":
+        return SentenceTransformersEmbedder(
+            model=settings.embedding_model,
+            batch_size=settings.embedding_batch_size,
+            device=settings.embedding_device.strip(),
         )
     return HashingEmbedder(dim=1024)

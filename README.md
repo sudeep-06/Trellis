@@ -31,7 +31,7 @@ Live OpenRouter inference is the remaining step and needs an API key.**
 | API and CLI | **Complete** | FastAPI service is JSON-only (`/health`, `/search`, `/answer`, `/documents/{doc_id}`, `/`); CLI gained `entsearch ui`; text/Markdown/JSONL uploads are supported. |
 | Access control | **Complete** | Retrieval-time ACL filter + post-retrieval check, fail-closed by default, token gate in the UI/API. |
 | Sample workspace | **Complete** | `data/sample_docs.jsonl`: 12 documents across GitHub, Confluence, Slack, Jira, Linear, Gmail, HubSpot and Fireflies. |
-| Tests and lint | **Complete** | `uv run pytest` → **99 passed** offline; `uv run ruff check src tests scripts streamlit_app.py` → clean. |
+| Tests and lint | **Complete** | `uv run pytest` → **137 passed** offline; `uv run ruff check src tests scripts streamlit_app.py` → clean. |
 | Live OpenRouter calls | **Pending API key** | No `OPENROUTER_API_KEY` was available in the build environment. Keyless requests were checked live (401 handling verified); request/response shapes are covered with `httpx.MockTransport`. |
 
 ### What changed in this phase
@@ -68,8 +68,9 @@ chat model for an answer that **must cite the numbered documents it used**. Answ
 a valid citation are retried once with a stricter instruction and flagged if still
 unsupported; unsupported questions are refused instead of answered.
 
-**OpenRouter is the only model provider.** Embeddings, reranking, answer generation and the
-evaluation judge all use the same `OPENROUTER_API_KEY`:
+**OpenRouter is the only hosted model provider.** Embeddings, reranking, answer generation
+and the evaluation judge all use the same `OPENROUTER_API_KEY` (embeddings can alternatively
+run locally with the optional `sentence-transformers` provider):
 
 | Stage | OpenRouter endpoint | Default model |
 |---|---|---|
@@ -170,6 +171,9 @@ For live OpenRouter models, set `OPENROUTER_API_KEY` in `.env` and re-ingest wit
 `--recreate` if the embedding model/dimension changed. To use different models, pick IDs
 from `https://openrouter.ai/api/v1/embeddings/models`,
 `https://openrouter.ai/api/v1/rerank/models` or `https://openrouter.ai/models`.
+For a free local semantic embedder, install the optional extra (`uv sync --extra local`)
+and set `EMBEDDING_PROVIDER=sentence-transformers`,
+`EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2`; see [Evaluation](#evaluation).
 
 For an offline demo with no key (recommended for local UI exploration):
 
@@ -217,8 +221,9 @@ list. The important ones:
 | `OPENROUTER_API_KEY` | empty | Enables OpenRouter models; empty = offline demo mode |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | API base URL |
 | `OPENROUTER_SITE_URL`, `OPENROUTER_APP_NAME` | empty / `Trellis` | Optional attribution headers |
-| `EMBEDDING_PROVIDER` | `auto` | `auto` \| `openrouter` \| `hashing` |
+| `EMBEDDING_PROVIDER` | `auto` | `auto` \| `openrouter` \| `hashing` \| `sentence-transformers` |
 | `EMBEDDING_MODEL`, `EMBEDDING_DIM` | `openai/text-embedding-3-large`, `3072` | Embedding model and vector size |
+| `EMBEDDING_DEVICE` | empty | Optional torch device for `sentence-transformers` (`cpu`, `mps`, `cuda`) |
 | `RERANK_PROVIDER`, `RERANK_MODEL` | `auto`, `cohere/rerank-4-pro` | `auto` \| `openrouter` \| `lexical` |
 | `GENERATION_PROVIDER`, `ANSWER_MODEL` | `auto`, `openai/gpt-5-mini` | `auto` \| `openrouter` \| `extractive` |
 | `JUDGE_MODEL` | `openai/gpt-5-mini` | Eval judge model |
@@ -239,8 +244,12 @@ list. The important ones:
 
 `auto` uses OpenRouter when a key is configured and the offline fallback otherwise. An
 explicit `openrouter` provider with no key fails fast with a clear error. Changing the
-embedding model or dimension requires re-ingesting with `--recreate`. `.env.example` sets
-`ALLOW_ANONYMOUS=true` for local demos only; the code default remains `false`.
+embedding model or dimension requires re-ingesting with `--recreate`. For a local semantic
+embedder with no API key, install the optional extra (`uv sync --extra local`), set
+`EMBEDDING_PROVIDER=sentence-transformers` and `EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2`
+(384 dimensions; optionally `EMBEDDING_DEVICE=mps` on Apple Silicon), then ingest with
+`--recreate`. `.env.example` sets `ALLOW_ANONYMOUS=true` for local demos only; the code
+default remains `false`.
 
 ## Command line
 
@@ -335,20 +344,29 @@ questions, gold documents and source slices.
 
 ### Measured results (2026-12-29)
 
-These are real local measurements, not targets. **Configuration:** EnterpriseRAG-Bench
+These are real local measurements, not targets. **Shared configuration:** EnterpriseRAG-Bench
 v1.0.0 `questions.jsonl` — all **500 questions** (470 with gold documents, 30 without);
 Qdrant v1.20.3 (local Docker) index of **9,647 documents / 68,928 chunks** — all 722 gold
 documents plus 1,000 background documents per source (9 sources, from the `*_slice_0001.zip`
-archives), deduplicated; `top_k=8`, `candidate_k=50`, record chunking 1200/150,
-**hashing:1024** embeddings, **lexical** reranking and **extractive** answers. No OpenRouter
-embeddings, rerank or judge were used, because paid models are not funded on the test
-account. Python 3.12.16, `qdrant-client` 1.20.1, Apple M1, macOS arm64.
+archives), deduplicated; `top_k=8`, `candidate_k=50`, record chunking 1200/150, **lexical**
+reranking, **extractive** answers and the **lexical-proxy** judge (`OPENROUTER_API_KEY` empty,
+no OpenRouter calls). Only the dense embedder differs between the two runs:
 
-| Mode | Precision@8 | Recall@8 | Citation accuracy | Citation validity | p50 latency | p95 latency |
-|---|---:|---:|---:|---:|---:|---:|
-| Hybrid | 0.215 | 0.753 | 0.349 | 1.000 | 23.18 ms | 45.12 ms |
-| Semantic | 0.083 | 0.253 | 0.151 | 0.980 | 18.64 ms | 39.16 ms |
-| Keyword | 0.208 | 0.734 | 0.335 | 1.000 | 13.93 ms | 17.30 ms |
+- **`hashing:1024`** — deterministic feature-hashing baseline (offline, lexical features).
+- **`sentence-transformers:all-MiniLM-L6-v2:384`** — local semantic model
+  (`sentence-transformers` 6.3.0, PyTorch 2.16.0, cached weights, CPU, 384-dim normalized
+  embeddings).
+
+Python 3.12.16, `qdrant-client` 1.20.1, Apple M1, macOS arm64.
+
+| Embedder | Mode | Precision@8 | Recall@8 | Citation accuracy | Citation validity | p50 latency | p95 latency |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `hashing:1024` | Hybrid | 0.215 | 0.753 | 0.349 | 1.000 | 23.18 ms | 45.12 ms |
+| `hashing:1024` | Semantic | 0.083 | 0.253 | 0.151 | 0.980 | 18.64 ms | 39.16 ms |
+| `hashing:1024` | Keyword | 0.208 | 0.734 | 0.335 | 1.000 | 13.93 ms | 17.30 ms |
+| `all-MiniLM-L6-v2` | Hybrid | 0.216 | 0.754 | 0.346 | 1.000 | 29.45 ms | 46.90 ms |
+| `all-MiniLM-L6-v2` | Semantic | 0.227 | 0.695 | 0.368 | 0.994 | 24.66 ms | 31.67 ms |
+| `all-MiniLM-L6-v2` | Keyword | 0.208 | 0.734 | 0.335 | 1.000 | 14.88 ms | 21.35 ms |
 
 - **Precision@8 / Recall@8** — document-level means over the 470 graded questions.
 - **Citation accuracy** — share of cited documents that are gold documents, averaged over
@@ -356,22 +374,36 @@ account. Python 3.12.16, `qdrant-client` 1.20.1, Apple M1, macOS arm64.
   of all 500 answers carrying at least one non-unverified citation marker.
 - **Latency** — end-to-end `SearchService.answer()` per question (query embedding, Qdrant
   retrieval/RRF, rerank, context expansion, answer generation, citation validation),
-  excluding two warm-up calls per mode and ingestion; local single-client timings, not cloud
-  or EKS latency.
+  excluding two warm-up calls per mode and ingestion; local single-client timings on Apple
+  M1, not cloud or EKS latency. The MiniLM run includes local CPU query-embedding time.
+- **Comparison:** local MiniLM raises semantic-mode precision@8 from 0.083 to 0.227 and
+  recall@8 from 0.253 to 0.695; hybrid precision/recall moves from 0.215/0.753 to
+  0.216/0.754, with citation accuracy 0.346 vs 0.349. Keyword metrics are identical
+  because that mode does not use the dense embedder.
 - **Not measured:** OpenRouter-backed embeddings/rerank, LLM-judge factuality and
   correctness (`correctness = null`; `factuality` is the labelled lexical proxy only).
 
-Reproduce (after ingesting the corpus with the same offline env overrides):
+Reproduce (ingest the same corpus with the selected embedder and `--recreate` first; install
+the local backend once with `uv sync --extra local`):
 
 ```bash
+# Local sentence-transformers run
+HF_HUB_OFFLINE=1 OPENROUTER_API_KEY= \
+EMBEDDING_PROVIDER=sentence-transformers \
+EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2 \
+EMBEDDING_DEVICE=cpu RERANK_PROVIDER=lexical GENERATION_PROVIDER=extractive \
+QDRANT_URL=http://127.0.0.1:6333 uv run entsearch eval \
+  --questions data/questions.jsonl --modes hybrid,semantic,keyword --top-k 8
+
+# Hashing baseline (re-ingest with EMBEDDING_PROVIDER=hashing EMBEDDING_DIM=1024 first)
 OPENROUTER_API_KEY= EMBEDDING_PROVIDER=hashing EMBEDDING_DIM=1024 \
 RERANK_PROVIDER=lexical GENERATION_PROVIDER=extractive \
 QDRANT_URL=http://127.0.0.1:6333 uv run entsearch eval \
   --questions data/questions.jsonl --modes hybrid,semantic,keyword --top-k 8
 ```
 
-The raw report for these numbers is the gitignored
-`results/eval-20261229-172000.json` (3,285 bytes).
+The raw reports are the gitignored `results/eval-20261229-172000.json` (hashing, 3,285 bytes)
+and `results/eval-20261229-185015.json` (MiniLM, 3,339 bytes).
 
 ## Tests
 
@@ -402,7 +434,7 @@ The suite is fully offline:
 - `tests/test_smoke.py`, `tests/test_access_control.py`, `tests/test_chunking.py`,
   `tests/test_store.py`, `tests/test_eval.py` — pipeline, ACL, chunking, store and eval.
 
-Current result: **133 passed**, `ruff` clean; `terraform validate` and
+Current result: **137 passed**, `ruff` clean; `terraform validate` and
 `helm lint` / `kubeconform` clean.
 
 ## Project structure
@@ -414,7 +446,7 @@ src/entsearch/
   ui.py                       Streamlit interface, CSS and pure render helpers
   openrouter.py               Single httpx client for chat/embeddings/rerank
   config.py                   Settings + provider resolution (auto/openrouter/offline)
-  embeddings.py               OpenRouterEmbedder, HashingEmbedder
+  embeddings.py               OpenRouterEmbedder, SentenceTransformersEmbedder, HashingEmbedder
   rerank.py                   OpenRouterReranker, LexicalReranker
   answer.py                   OpenRouterAnswerGenerator, ExtractiveAnswerGenerator
   service.py                  Shared search/ingest/answer service
@@ -436,7 +468,7 @@ docs/ingestion-queue.md       PostgreSQL/Celery operations and job lifecycle
 docs/connectors.md            OAuth, webhook and ACL setup for all four connectors
 docs/eks-deployment.md        EKS Terraform, Helm, Qdrant StatefulSet and CI/CD operations
 .streamlit/config.toml        Light Apple-style theme and server defaults
-tests/                        Offline pytest suite (133 tests)
+tests/                        Offline pytest suite (137 tests)
 Dockerfile, docker-compose.yml, requirements.txt
 .github/workflows/            ci.yml, terraform-plan.yml, deploy-staging.yml
 infra/terraform/              EKS, RDS, ElastiCache, EFS, ECR, IRSA, add-ons

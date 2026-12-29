@@ -38,7 +38,7 @@ OFFLINE_PROVIDERS: dict[str, str] = {
 }
 
 PROVIDER_CHOICES: dict[str, set[str]] = {
-    "embedding": {"auto", "openrouter", "hashing"},
+    "embedding": {"auto", "openrouter", "hashing", "sentence-transformers"},
     "rerank": {"auto", "openrouter", "lexical"},
     "generation": {"auto", "openrouter", "extractive"},
 }
@@ -76,10 +76,12 @@ class Settings(BaseSettings):
     custom_base_url: str = ""
 
     # Embeddings
-    embedding_provider: str = "auto"  # auto | openrouter | hashing
+    embedding_provider: str = "auto"  # auto | openrouter | hashing | sentence-transformers
     embedding_model: str = "openai/text-embedding-3-large"
     embedding_dim: int = 3072
     embedding_batch_size: int = 64
+    # Optional device for EMBEDDING_PROVIDER=sentence-transformers (cpu, mps, cuda, ...).
+    embedding_device: str = ""
 
     # Vector store
     qdrant_url: str = ""
