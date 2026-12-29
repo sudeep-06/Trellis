@@ -8,6 +8,9 @@ keys are used.
 ## Layout
 
 ```text
+infra/bootstrap/          One-time account bootstrap (admin-run, see its README):
+                          S3 state bucket, GitHub OIDC deploy role, $10 budget,
+                          optional Route53 hosted zone + ACM certificate (enable_dns=false)
 infra/terraform/          EKS VPC/nodes, ECR, RDS, Redis, EFS, IRSA, cluster add-ons
   versions.tf             provider versions + S3 remote state (use_lockfile = true)
   vpc.tf                  2 AZs, public/private subnets, NAT, security groups
@@ -36,24 +39,33 @@ helm template trellis charts/trellis --namespace trellis \
 
 ## One-time AWS / GitHub setup
 
-1. **Remote state:** create an S3 bucket (versioning + encryption) for Terraform state;
-   Terraform 1.10's native S3 lockfile (`use_lockfile = true`) removes the DynamoDB table.
-2. **GitHub OIDC role:** create an IAM role trusted by
-   `token.actions.githubusercontent.com` for `repo:<owner>/Trellis:ref:refs/heads/main`
-   (plus `pull_request` for `terraform-plan.yml`) with permissions to manage the staging
-   VPC/EKS/RDS/Redis/EFS/ECR/Secrets Manager/IAM resources. Use the official AWS Load
-   Balancer Controller policy in place of the scoped staging policy in `eks.tf` for prod.
-3. **GitHub environment `staging`:** enable required reviewers and set variables:
-   - `STAGING_AWS_ROLE_ARN`, `TF_STATE_BUCKET`, `AWS_REGION`
-   - `OIDC_ISSUER` (Keycloak realm URL), `ROUTE53_ZONE_NAME` (optional)
+1. **Bootstrap (admin, once):** follow `infra/bootstrap/README.md` with your own AWS
+   admin credentials. It creates the versioned/encrypted S3 state bucket (consumed by
+   Terraform 1.10's native `use_lockfile = true` S3 locking), the GitHub OIDC provider,
+   the least-privilege `trellis-staging-github-deploy` role and the $10 monthly budget.
+   All IAM permissions granted to the deploy role are itemized in that README.
+2. **GitHub environment `staging`:** enable required reviewers and set variables:
+   - `STAGING_AWS_ROLE_ARN` (bootstrap output), `TF_STATE_BUCKET` (bootstrap output),
+     `AWS_REGION`
+   - `OIDC_ISSUER` (Keycloak realm URL)
    - `STAGING_API_HOST`, `STAGING_UI_HOST`
-   Ensure your Keycloak `trellis-ui` client's redirect URI is
-   `https://<STAGING_UI_HOST>/?view=workspace` (see `docs/keycloak.md`).
-4. **DNS:** point `<STAGING_API_HOST>` and `<STAGING_UI_HOST>` at the ALB hostname from
-   `kubectl -n trellis get ingress`. If `ROUTE53_ZONE_NAME` is set, Terraform provisions
-   an ACM certificate and validates it via DNS; pass its ARN to the chart via
-   `ingress.certificateArn`.
-5. **Secrets:** after the first `terraform apply`, edit the AWS Secrets Manager secret
+   - `ACM_CERTIFICATE_ARN` when using bootstrap DNS/ACM; leave `ROUTE53_ZONE_NAME` empty
+   The role trust is scoped to `repo:sudeep-06/Trellis:environment:staging`, which both
+   `deploy-staging.yml` and `terraform-plan.yml` use. Ensure your Keycloak `trellis-ui`
+   client's redirect URI is `https://<STAGING_UI_HOST>/?view=workspace`
+   (see `docs/keycloak.md`).
+3. **DNS/ACM (optional, disabled until a domain is provided):** enable it in
+   `infra/bootstrap` (`enable_dns = true`, `domain_name`, hostnames), delegate the output
+   name servers at your registrar, and set GitHub variable `ACM_CERTIFICATE_ARN` to the
+   bootstrap output. The staging stack accepts `acm_certificate_arn`
+   (`TF_VAR_acm_certificate_arn`) and skips creating its own certificate. Point
+   `<STAGING_API_HOST>` and `<STAGING_UI_HOST>` at the ALB hostname from
+   `kubectl -n trellis get ingress` (alias records). The alternative
+   `ROUTE53_ZONE_NAME` path creates the ACM certificate in `infra/terraform` itself and
+   is intended for manual admin applies, since the deploy role has no Route53/ACM write
+   permissions. For prod, replace the scoped ALB Controller policy in `eks.tf` with the
+   official AWS policy.
+4. **Secrets:** after the first `terraform apply`, edit the AWS Secrets Manager secret
    `trellis/staging/secrets` to set `OPENROUTER_API_KEY` and `OIDC_CLIENT_SECRET`.
    Terraform generates `DATABASE_URL`, `REDIS_URL`, `QDRANT_API_KEY` and
    `CONNECTOR_ENCRYPTION_KEY`; `ignore_changes` preserves operator edits.

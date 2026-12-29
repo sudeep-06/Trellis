@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 45
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      TF_VAR_acm_certificate_arn: ${{ vars.ACM_CERTIFICATE_ARN || '' }}
       TF_VAR_route53_zone_name: ${{ vars.ROUTE53_ZONE_NAME || '' }}
       TF_VAR_api_hostname: ${{ vars.STAGING_API_HOST || 'api.trellis.example.com' }}
       TF_VAR_ui_hostname: ${{ vars.STAGING_UI_HOST || 'trellis.example.com' }}

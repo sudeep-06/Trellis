@@ -85,6 +85,12 @@ variable "route53_zone_name" {
   default     = ""
 }
 
+variable "acm_certificate_arn" {
+  description = "Existing validated ACM certificate ARN (e.g. from infra/bootstrap DNS/ACM). When set, this stack skips creating its own certificate."
+  type        = string
+  default     = ""
+}
+
 variable "api_hostname" {
   type    = string
   default = "api.trellis.example.com"

@@ -10,7 +10,12 @@ redis_node_type    = "cache.t4g.micro"
 single_nat_gateway = true
 skip_final_snapshot = true
 
-# Set after creating a Route53 hosted zone to provision ACM cert + DNS validation.
-route53_zone_name = ""
+# DNS/ACM options:
+# 1) Bootstrap-owned (recommended): run infra/bootstrap with enable_dns=true, then
+#    set GitHub variable ACM_CERTIFICATE_ARN to its output and leave both blank here.
+# 2) Existing Route53 hosted zone in this account: set route53_zone_name to let
+#    this stack provision and validate its own ACM certificate.
+route53_zone_name   = ""
+acm_certificate_arn = ""
 api_hostname      = "api.trellis.example.com"
 ui_hostname       = "trellis.example.com"

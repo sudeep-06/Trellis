@@ -1,0 +1,32 @@
+# Copy to terraform.tfvars and edit. Do not commit terraform.tfvars or state files.
+aws_region  = "us-east-1"
+project     = "trellis"
+environment = "staging"
+
+# Must match infra/terraform cluster_name (used to scope the deploy role).
+cluster_name = "trellis-staging"
+
+# GitHub OIDC trust is scoped to this repository and environment.
+github_repository  = "sudeep-06/Trellis"
+github_environment = "staging"
+
+# Set false and supply an existing ARN if the account already has a GitHub OIDC provider.
+create_github_oidc_provider = true
+github_oidc_provider_arn    = ""
+
+# Leave empty to derive "trellis-tfstate-<account-id>-<region>".
+state_bucket_name = ""
+state_key_prefix  = "trellis/staging/"
+
+# Monthly cost budget. Replace the placeholder email before applying.
+budget_limit_usd   = 10
+budget_alert_email = "aws-alerts@example.com"
+
+# DNS + ACM stay disabled until a domain is ready. When enabling, set domain_name
+# and hostnames, apply, then delegate the output name servers at your registrar.
+enable_dns    = false
+domain_name   = ""
+ui_hostname   = "trellis.example.com"
+api_hostname  = "api.trellis.example.com"
+
+tags = {}

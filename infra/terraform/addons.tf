@@ -129,7 +129,7 @@ data "aws_route53_zone" "this" {
 }
 
 resource "aws_acm_certificate" "trellis" {
-  count                     = length(data.aws_route53_zone.this) > 0 ? 1 : 0
+  count                     = var.acm_certificate_arn == "" && length(data.aws_route53_zone.this) > 0 ? 1 : 0
   domain_name               = var.ui_hostname
   subject_alternative_names = [var.api_hostname]
   validation_method         = "DNS"

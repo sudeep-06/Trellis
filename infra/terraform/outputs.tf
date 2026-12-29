@@ -27,7 +27,7 @@ output "app_secret_arn" {
 }
 
 output "certificate_arn" {
-  value = length(aws_acm_certificate_validation.trellis) > 0 ? aws_acm_certificate_validation.trellis[0].certificate_arn : ""
+  value = var.acm_certificate_arn != "" ? var.acm_certificate_arn : (length(aws_acm_certificate_validation.trellis) > 0 ? aws_acm_certificate_validation.trellis[0].certificate_arn : "")
 }
 
 output "helm_upgrade_command" {
