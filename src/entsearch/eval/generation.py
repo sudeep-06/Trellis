@@ -6,8 +6,11 @@ factuality / completeness  fraction of the benchmark's answer_facts supported by
                            label it.
 correctness                LLM judge against the gold answer (0-1).
                            Not available offline; reported as None.
-citation_validity          fraction of cited markers that point at a real context block.
+citation_validity          fraction of answers with at least one valid citation marker
+                           that are not flagged unverified.
 citation_coverage          fraction of answers that carry at least one citation.
+citation_accuracy          fraction of an answer's cited documents that are gold
+                           documents, averaged over graded questions (0 if no citation).
 """
 
 from __future__ import annotations
@@ -86,6 +89,14 @@ class Judge:
             "correctness": float(data.get("correctness") or 0.0),
             "judge": self.model,
         }
+
+
+def citation_accuracy(cited_doc_ids: list[str], gold_doc_ids: list[str]) -> float:
+    """Fraction of cited documents that are gold (0 when the answer cites nothing)."""
+    cited = set(cited_doc_ids)
+    if not cited:
+        return 0.0
+    return len(cited & set(gold_doc_ids)) / len(cited)
 
 
 def citation_metrics(results: list) -> dict[str, float]:

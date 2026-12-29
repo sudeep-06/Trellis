@@ -12,7 +12,7 @@ from ..access import Principal
 from ..config import Settings, get_settings
 from ..models import AnswerResult
 from ..service import SearchService
-from .generation import Judge, citation_metrics
+from .generation import Judge, citation_accuracy, citation_metrics
 from .latency import latency_summary
 from .retrieval import context_metrics, document_metrics, mean
 
@@ -92,6 +92,7 @@ def evaluate(
             if gold:
                 record.update(document_metrics(result.retrieved_doc_ids, gold, config.top_k))
                 record.update(context_metrics([c.doc_id for c in result.contexts], gold))
+                record["citation_accuracy"] = citation_accuracy(result.cited_doc_ids, gold)
                 score = judge.score(
                     row["question"], row.get("gold_answer", ""), row.get("answer_facts", []), result.answer
                 )
@@ -109,6 +110,7 @@ def evaluate(
             "context_precision": mean([r["context_precision"] for r in graded]),
             "context_recall": mean([r["context_recall"] for r in graded]),
             "invalid_extra_docs": mean([r["invalid_extra"] for r in graded]),
+            "citation_accuracy": mean([r["citation_accuracy"] for r in graded]),
             "factuality": mean([r["facts_supported"] for r in graded]),
             "questions": len(rows),
             "graded_questions": len(graded),

@@ -327,11 +327,51 @@ affected documents and trigger a backfill. See [docs/connectors.md](docs/connect
 
 Evaluation separates retrieval quality from answer quality and records the full
 configuration for reproducibility (latency percentiles, recall@k, precision, nDCG, MRR,
-context precision/recall, citation validity/coverage, factuality and refusal rate). With an
-OpenRouter key the judge model grades factuality and correctness through
+context precision/recall, citation accuracy/validity/coverage, factuality and refusal rate).
+With an OpenRouter key the judge model grades factuality and correctness through
 `/chat/completions` with JSON output; offline the judge falls back to a lexical proxy and
 labels itself `lexical-proxy`. `scripts/fetch_data.py` downloads the EnterpriseRAG-Bench
 questions, gold documents and source slices.
+
+### Measured results (2026-12-29)
+
+These are real local measurements, not targets. **Configuration:** EnterpriseRAG-Bench
+v1.0.0 `questions.jsonl` — all **500 questions** (470 with gold documents, 30 without);
+Qdrant v1.20.3 (local Docker) index of **9,647 documents / 68,928 chunks** — all 722 gold
+documents plus 1,000 background documents per source (9 sources, from the `*_slice_0001.zip`
+archives), deduplicated; `top_k=8`, `candidate_k=50`, record chunking 1200/150,
+**hashing:1024** embeddings, **lexical** reranking and **extractive** answers. No OpenRouter
+embeddings, rerank or judge were used, because paid models are not funded on the test
+account. Python 3.12.16, `qdrant-client` 1.20.1, Apple M1, macOS arm64.
+
+| Mode | Precision@8 | Recall@8 | Citation accuracy | Citation validity | p50 latency | p95 latency |
+|---|---:|---:|---:|---:|---:|---:|
+| Hybrid | 0.215 | 0.753 | 0.349 | 1.000 | 23.18 ms | 45.12 ms |
+| Semantic | 0.083 | 0.253 | 0.151 | 0.980 | 18.64 ms | 39.16 ms |
+| Keyword | 0.208 | 0.734 | 0.335 | 1.000 | 13.93 ms | 17.30 ms |
+
+- **Precision@8 / Recall@8** — document-level means over the 470 graded questions.
+- **Citation accuracy** — share of cited documents that are gold documents, averaged over
+  the 470 graded questions (0 when an answer cites nothing). **Citation validity** — share
+  of all 500 answers carrying at least one non-unverified citation marker.
+- **Latency** — end-to-end `SearchService.answer()` per question (query embedding, Qdrant
+  retrieval/RRF, rerank, context expansion, answer generation, citation validation),
+  excluding two warm-up calls per mode and ingestion; local single-client timings, not cloud
+  or EKS latency.
+- **Not measured:** OpenRouter-backed embeddings/rerank, LLM-judge factuality and
+  correctness (`correctness = null`; `factuality` is the labelled lexical proxy only).
+
+Reproduce (after ingesting the corpus with the same offline env overrides):
+
+```bash
+OPENROUTER_API_KEY= EMBEDDING_PROVIDER=hashing EMBEDDING_DIM=1024 \
+RERANK_PROVIDER=lexical GENERATION_PROVIDER=extractive \
+QDRANT_URL=http://127.0.0.1:6333 uv run entsearch eval \
+  --questions data/questions.jsonl --modes hybrid,semantic,keyword --top-k 8
+```
+
+The raw report for these numbers is the gitignored
+`results/eval-20261229-172000.json` (3,285 bytes).
 
 ## Tests
 

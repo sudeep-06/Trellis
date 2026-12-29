@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from entsearch.eval.generation import citation_accuracy
 from entsearch.eval.latency import latency_summary, percentile
 from entsearch.eval.retrieval import context_metrics, document_metrics
 
@@ -26,6 +27,13 @@ def test_context_metrics() -> None:
     metrics = context_metrics(["g1", "x", "g1"], ["g1", "g2"])
     assert metrics["context_precision"] == 2 / 3
     assert metrics["context_recall"] == 0.5
+
+
+def test_citation_accuracy_measures_gold_citations() -> None:
+    assert citation_accuracy(["g1", "g2"], ["g1", "g2"]) == 1.0
+    assert citation_accuracy(["g1", "x"], ["g1"]) == 0.5
+    assert citation_accuracy(["x"], ["g1"]) == 0.0
+    assert citation_accuracy([], ["g1"]) == 0.0
 
 
 def test_percentiles() -> None:
