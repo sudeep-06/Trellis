@@ -1,0 +1,18 @@
+Trellis {{ .Chart.AppVersion }} deployed as {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+Components:
+  - API:    {{ include "trellis.fullname" . }}-api ({{ .Values.api.replicas }} replicas)
+  - UI:     {{ include "trellis.fullname" . }}-ui ({{ .Values.ui.replicas }} replicas)
+  - Worker: {{ include "trellis.fullname" . }}-worker ({{ .Values.worker.replicas }} replicas)
+  - Qdrant: {{ include "trellis.fullname" . }}-qdrant StatefulSet ({{ .Values.qdrant.replicas }} replicas, {{ .Values.qdrant.storage }} PVC each)
+
+Check rollout:
+  kubectl -n {{ .Release.Namespace }} get pods,ingress,pvc
+
+Endpoints (point DNS at the ALB host shown by kubectl get ingress):
+  API: https://{{ .Values.ingress.apiHost }}/health
+  UI:  https://{{ .Values.ingress.uiHost }}/?view=workspace
+
+Secrets are synced from AWS Secrets Manager by External Secrets Operator into
+{{ include "trellis.secretName" . }}. Set OPENROUTER_API_KEY and OIDC_CLIENT_SECRET
+in the remote secret before relying on live inference or SSO.

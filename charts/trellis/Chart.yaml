@@ -1,0 +1,12 @@
+apiVersion: v2
+name: trellis
+description: Trellis enterprise RAG search on EKS with a self-hosted Qdrant StatefulSet
+type: application
+version: 0.3.0
+appVersion: "0.3.0"
+keywords:
+  - rag
+  - qdrant
+  - fastapi
+  - streamlit
+  - celery

@@ -26,6 +26,9 @@ jobs:
       QDRANT_URL: ""
       QDRANT_API_KEY: ""
       ALLOW_ANONYMOUS: "false"
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      CONNECTOR_ENCRYPTION_KEY: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -43,3 +46,42 @@ jobs:
 
       - name: Pytest
         run: uv run pytest
+
+  terraform-validate:
+    name: terraform fmt + validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - name: fmt -check
+        run: terraform -chdir=infra/terraform fmt -check -recursive
+      - name: init (no backend)
+        run: terraform -chdir=infra/terraform init -backend=false -input=false
+      - name: validate
+        run: terraform -chdir=infra/terraform validate
+
+  helm-validate:
+    name: helm lint + template + kubeconform
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: "v3.16.3"
+      - name: helm lint
+        run: helm lint charts/trellis --values charts/trellis/values-staging.yaml
+      - name: Install kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar -xz -C /usr/local/bin kubeconform
+
+      - name: helm template (strict validation)
+        run: |
+          helm template trellis charts/trellis \
+            --namespace trellis \
+            --values charts/trellis/values-staging.yaml \
+            | kubeconform -strict -ignore-missing-schemas -summary

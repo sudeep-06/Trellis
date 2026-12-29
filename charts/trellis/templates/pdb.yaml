@@ -1,0 +1,27 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "trellis.fullname" . }}-api
+  labels:
+    {{- include "trellis.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "trellis.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+---
+{{- if .Values.qdrant.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "trellis.fullname" . }}-qdrant
+  labels:
+    {{- include "trellis.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "trellis.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: qdrant
+{{- end }}

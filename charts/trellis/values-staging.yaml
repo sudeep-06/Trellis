@@ -1,0 +1,23 @@
+image:
+  repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/trellis/staging
+  tag: "staging"
+
+config:
+  AUTH_MODE: "oidc"
+  ALLOW_ANONYMOUS: "false"
+
+api:
+  replicas: 1
+ui:
+  replicas: 1
+worker:
+  replicas: 1
+
+qdrant:
+  enabled: true
+  replicas: 1
+  storage: "20Gi"
+
+ingress:
+  apiHost: "api.trellis.example.com"
+  uiHost: "trellis.example.com"

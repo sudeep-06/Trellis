@@ -1,0 +1,118 @@
+name: Deploy staging (EKS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  id-token: write   # OIDC federation to AWS; no static AWS keys
+  contents: read
+
+jobs:
+  deploy:
+    name: Terraform + Helm staging deploy
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 45
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      TF_VAR_route53_zone_name: ${{ vars.ROUTE53_ZONE_NAME || '' }}
+      TF_VAR_api_hostname: ${{ vars.STAGING_API_HOST || 'api.trellis.example.com' }}
+      TF_VAR_ui_hostname: ${{ vars.STAGING_UI_HOST || 'trellis.example.com' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.STAGING_AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: "v3.16.3"
+
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: "v1.31.0"
+
+      - name: Terraform init (S3 backend)
+        working-directory: infra/terraform
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=trellis/staging/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}"
+
+      - name: Terraform apply (staging)
+        working-directory: infra/terraform
+        run: terraform apply -auto-approve -input=false -var-file=environments/staging.tfvars.example
+
+      - name: Read Terraform outputs
+        working-directory: infra/terraform
+        run: |
+          echo "CLUSTER_NAME=$(terraform output -raw cluster_name)" >> "$GITHUB_ENV"
+          echo "ECR_REPOSITORY=$(terraform output -raw ecr_repository_url)" >> "$GITHUB_ENV"
+          echo "CERTIFICATE_ARN=$(terraform output -raw certificate_arn)" >> "$GITHUB_ENV"
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+            ${{ env.ECR_REPOSITORY }}:staging
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name "${{ env.CLUSTER_NAME }}" --region "${{ env.AWS_REGION }}"
+
+      - name: Helm upgrade (atomic)
+        run: |
+          helm upgrade --install trellis ./charts/trellis \
+            --namespace trellis --create-namespace \
+            --values ./charts/trellis/values-staging.yaml \
+            --set image.repository="${{ env.ECR_REPOSITORY }}" \
+            --set image.tag="${{ github.sha }}" \
+            --set ingress.apiHost="${{ env.TF_VAR_api_hostname }}" \
+            --set ingress.uiHost="${{ env.TF_VAR_ui_hostname }}" \
+            --set ingress.certificateArn="${{ env.CERTIFICATE_ARN }}" \
+            --set config.OIDC_ISSUER="${{ vars.OIDC_ISSUER }}" \
+            --set config.OIDC_REDIRECT_URI="https://${{ env.TF_VAR_ui_hostname }}/?view=workspace" \
+            --atomic --timeout 10m --wait
+
+      - name: Rollout status
+        run: |
+          kubectl -n trellis rollout status deployment -l app.kubernetes.io/instance=trellis --timeout=5m
+          kubectl -n trellis rollout status statefulset -l app.kubernetes.io/instance=trellis --timeout=5m
+
+      - name: Smoke test API and UI
+        env:
+          API_HOST: ${{ env.TF_VAR_api_hostname }}
+          UI_HOST: ${{ env.TF_VAR_ui_hostname }}
+        run: |
+          curl -fsS "https://${API_HOST}/health"
+          curl -fsS "https://${API_HOST}/" | grep -q '"endpoints"'
+          curl -fsS "https://${UI_HOST}/" > /dev/null
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          helm rollback trellis --namespace trellis || true
