@@ -16,3 +16,7 @@ __pycache__/
 
 
 data/uploads/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan

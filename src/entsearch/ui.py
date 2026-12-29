@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import re
 import secrets
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,8 +21,10 @@ import streamlit as st
 
 from .access import ADMIN, Principal, parse_access_tokens
 from .config import Settings, get_settings
+from .jobs import get_job_manager
 from .loaders import TEXT_SUFFIXES
 from .models import AnswerResult, RetrievedChunk
+from .oidc import AuthError, AuthRequest, OidcConfig, OidcLoginFlow, OidcVerifier
 from .openrouter import OpenRouterError
 from .service import SearchService
 
@@ -389,7 +392,28 @@ class AuthResult:
     error: str = ""
 
 
-def resolve_principal(settings: Settings, token: str) -> AuthResult:
+_OIDC_SESSION_KEY = "trellis_oidc_principal"
+_OIDC_EXPIRY_KEY = "trellis_oidc_expires_at"
+_OIDC_REQUEST_KEY = "trellis_oidc_request"
+_OIDC_CALLBACK_KEYS = ("code", "state", "error", "error_description", "session_state", "iss")
+
+
+def resolve_principal(
+    settings: Settings, token: str, *, oidc_session: Principal | None = None
+) -> AuthResult:
+    try:
+        mode = settings.active_auth_mode
+    except ValueError as exc:
+        return AuthResult(None, f"Authentication is misconfigured: {exc}")
+    if mode == "oidc":
+        # Fail closed: OIDC mode never accepts static tokens or anonymous access.
+        try:
+            OidcConfig.from_settings(settings)
+        except (AuthError, ValueError) as exc:
+            return AuthResult(None, f"OIDC is misconfigured: {exc}")
+        if oidc_session is None:
+            return AuthResult(None, "Sign in with your company SSO to continue.")
+        return AuthResult(oidc_session)
     try:
         tokens = parse_access_tokens(settings.access_tokens)
     except Exception as exc:  # noqa: BLE001 - malformed ACCESS_TOKENS must not fail open
@@ -408,6 +432,70 @@ def resolve_principal(settings: Settings, token: str) -> AuthResult:
         None,
         "This workspace is locked. Configure ACCESS_TOKENS or set ALLOW_ANONYMOUS=true to open it.",
     )
+
+
+@st.cache_resource(show_spinner=False)
+def _load_oidc_verifier(config: OidcConfig) -> OidcVerifier:
+    verifier = OidcVerifier(config)
+    verifier.warmup()
+    return verifier
+
+
+def _oidc_auth_state(verifier: OidcVerifier) -> tuple[Principal | None, str]:
+    """Consume an OIDC authorization-code callback and return (principal, error)."""
+    params = dict(st.query_params)
+    if "code" in params or "error" in params:
+        request: AuthRequest | None = st.session_state.pop(_OIDC_REQUEST_KEY, None)
+        for key in _OIDC_CALLBACK_KEYS:
+            if key in st.query_params:
+                del st.query_params[key]
+        if "error" in params:
+            detail = html.escape(str(params.get("error_description") or params["error"]))
+            return None, f"SSO sign-in was declined: {detail}"
+        if request is None:
+            return None, "Sign-in request expired or was not started here. Please try again."
+        try:
+            result = OidcLoginFlow(verifier).exchange(
+                str(params.get("code") or ""), str(params.get("state") or ""), request
+            )
+        except AuthError as exc:
+            return None, f"SSO sign-in failed: {exc}"
+        st.session_state[_OIDC_SESSION_KEY] = result.principal
+        st.session_state[_OIDC_EXPIRY_KEY] = result.expires_at
+        return result.principal, ""
+
+    principal: Principal | None = st.session_state.get(_OIDC_SESSION_KEY)
+    if principal is None:
+        return None, ""
+    expires_at = float(st.session_state.get(_OIDC_EXPIRY_KEY) or 0)
+    if expires_at <= time.time():
+        st.session_state.pop(_OIDC_SESSION_KEY, None)
+        st.session_state.pop(_OIDC_EXPIRY_KEY, None)
+        return None, "Your SSO session has expired. Please sign in again."
+    return principal, ""
+
+
+def _oidc_auth_gate(error: str, verifier: OidcVerifier) -> None:
+    with st.container(key="auth_card"):
+        st.markdown(
+            '<div class="empty-title">Company sign-in required</div>'
+            f'<p class="empty-text">{esc(error)}</p>',
+            unsafe_allow_html=True,
+        )
+        request: AuthRequest | None = st.session_state.get(_OIDC_REQUEST_KEY)
+        if request is None or time.time() - request.issued_at > verifier.config.state_ttl_s:
+            try:
+                request = OidcLoginFlow(verifier).authorization_request()
+            except AuthError as exc:
+                st.markdown(f'<div class="notice notice-red">{esc(str(exc))}</div>', unsafe_allow_html=True)
+                return
+            st.session_state[_OIDC_REQUEST_KEY] = request
+        st.link_button("Sign in with SSO", request.url, type="primary", use_container_width=True)
+        if st.button("Sign out", key="oidc_sign_out"):
+            st.session_state.pop(_OIDC_SESSION_KEY, None)
+            st.session_state.pop(_OIDC_EXPIRY_KEY, None)
+            st.session_state.pop(_OIDC_REQUEST_KEY, None)
+            st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -775,6 +863,8 @@ button, input, textarea, select { font-family: inherit; }
 .empty-title { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 0.4rem 0; }
 .empty-text { font-size: 0.95rem; color: var(--muted); line-height: 1.55; margin: 0 0 1rem 0; }
 .lib-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem 1.4rem; }
+.job-row { padding: 0.5rem 0; border-bottom: 1px solid #e8e8ed; font-size: 0.88rem; color: var(--muted); }
+.job-row:last-child { border-bottom: none; }
 .lib-num { font-size: 1.45rem; font-weight: 600; letter-spacing: -0.025em; }
 .lib-label {
   font-size: 0.72rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
@@ -1009,7 +1099,9 @@ def _sidebar_controls(
             disabled=not source_options,
         )
         token = ""
-        if settings.access_tokens or not settings.allow_anonymous:
+        if settings.active_auth_mode == "tokens" and (
+            settings.access_tokens or not settings.allow_anonymous
+        ):
             st.markdown('<div class="side-label">Access</div>', unsafe_allow_html=True)
             token = st.text_input(
                 "Access token",
@@ -1230,6 +1322,34 @@ def _search_tab(
         )
 
 
+def _job_history(settings: Settings) -> None:
+    manager = get_job_manager(settings)
+    st.markdown(
+        '<div class="section-title">Ingestion jobs</div>'
+        '<p class="section-sub">Background ingestion is durable in PostgreSQL and '
+        "processed by Celery workers when configured.</p>",
+        unsafe_allow_html=True,
+    )
+    if st.button("Refresh jobs", key="refresh_jobs"):
+        st.rerun()
+    jobs = manager.store.list_jobs(limit=8)
+    if not jobs:
+        st.markdown('<p class="empty-text">No ingestion jobs yet.</p>', unsafe_allow_html=True)
+        return
+    rows = []
+    for job in jobs:
+        detail = job.error or (
+            f"{job.result.get('documents', 0)} docs, {job.result.get('chunks', 0)} chunks"
+            if job.result
+            else ""
+        )
+        rows.append(
+            f'<div class="job-row"><span class="mono">{esc(job.job_id[:8])}</span> · '
+            f"{esc(job.kind)} · <strong>{esc(job.status)}</strong> · {esc(str(detail))}</div>"
+        )
+    st.html("".join(rows))
+
+
 def _library_tab(service: SearchService, settings: Settings) -> None:
     health = service.health()
     model = health.get("models", {})
@@ -1288,21 +1408,23 @@ def _library_tab(service: SearchService, settings: Settings) -> None:
                     paths.append(destination)
                 if not paths:
                     raise ValueError("no supported files were uploaded")
-                with st.spinner("Chunking and embedding documents…"):
-                    summary = service.ingest(paths)
+                manager = get_job_manager(settings)
+                job = manager.submit_paths([str(p) for p in paths], background=True)
             except Exception as exc:  # noqa: BLE001 - show any ingest error in the card
                 st.markdown(
-                    f'<div class="notice notice-red">Could not index the upload: '
+                    f'<div class="notice notice-red">Could not queue the upload: '
                     f"{esc(exc)}</div>",
                     unsafe_allow_html=True,
                 )
             else:
                 st.session_state.flash = (
-                    f"Indexed {summary['documents']} documents into {summary['chunks']} "
-                    + f"chunks in {summary['seconds']}s.",
+                    f"Ingestion job {job.job_id[:8]} queued ({manager.mode} runner). "
+                    + "Track progress below.",
                     "green",
                 )
                 st.rerun()
+
+    _job_history(settings)
 
     st.markdown(
         '<div class="section-title">Sample workspace</div>'
@@ -1402,15 +1524,35 @@ def main() -> None:
         )
         return
 
+    verifier: OidcVerifier | None = None
+    oidc_error = ""
+    if settings.active_auth_mode == "oidc":
+        try:
+            config = OidcConfig.from_settings(settings)
+            verifier = _load_oidc_verifier(config)
+        except (AuthError, ValueError) as exc:
+            oidc_error = f"OIDC is misconfigured: {exc}"
+
     opts, token = _sidebar_controls(settings, service)
     auth = resolve_principal(settings, token)
+    if settings.active_auth_mode == "oidc":
+        if verifier is not None:
+            session_principal, callback_error = _oidc_auth_state(verifier)
+            auth = resolve_principal(settings, token, oidc_session=session_principal)
+            if callback_error:
+                auth.error = callback_error
+        elif oidc_error:
+            auth = AuthResult(None, oidc_error)
     _hero(settings)
     _flow_toggle("workspace_how")
     if st.session_state.get("show_flow"):
         st.html(render_flow_html())
     _flash()
     if auth.principal is None:
-        _auth_gate(auth.error)
+        if settings.active_auth_mode == "oidc" and verifier is not None:
+            _oidc_auth_gate(auth.error, verifier)
+        else:
+            _auth_gate(auth.error)
         return
     principal = auth.principal
 

@@ -11,16 +11,48 @@ services:
       timeout: 3s
       retries: 5
 
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: trellis
+      POSTGRES_USER: trellis
+      POSTGRES_PASSWORD: trellis
+    volumes:
+      - postgres_storage:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trellis -d trellis"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   app:
     build: .
     env_file:
       - .env
     environment:
       QDRANT_URL: http://qdrant:6333
+      DATABASE_URL: postgresql://trellis:trellis@postgres:5432/trellis
+      REDIS_URL: redis://redis:6379/0
     ports:
       - "8501:8501"
     depends_on:
       qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     restart: unless-stopped
 
@@ -31,12 +63,43 @@ services:
       - .env
     environment:
       QDRANT_URL: http://qdrant:6333
+      DATABASE_URL: postgresql://trellis:trellis@postgres:5432/trellis
+      REDIS_URL: redis://redis:6379/0
     command: ["uvicorn", "entsearch.api:app", "--host", "0.0.0.0", "--port", "8080"]
     ports:
       - "8090:8080"
     depends_on:
       qdrant:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    env_file:
+      - .env
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      DATABASE_URL: postgresql://trellis:trellis@postgres:5432/trellis
+      REDIS_URL: redis://redis:6379/0
+    command:
+      - celery
+      - -A
+      - entsearch.tasks.celery_app
+      - worker
+      - --loglevel=info
+      - --queues=ingest
+      - --concurrency=2
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
   ingest:
     build: .
@@ -45,12 +108,19 @@ services:
       - .env
     environment:
       QDRANT_URL: http://qdrant:6333
+      DATABASE_URL: postgresql://trellis:trellis@postgres:5432/trellis
+      REDIS_URL: redis://redis:6379/0
     volumes:
       - ./data:/app/data
     depends_on:
       qdrant:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     command: ["entsearch", "ingest", "--path", "data/raw/gold_docs.jsonl", "--path", "data/raw/slices"]
 
 volumes:
   qdrant_storage:
+  postgres_storage:

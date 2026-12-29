@@ -186,9 +186,21 @@ change defaults), and deploy. `requirements.txt` is provided for this path.
 **Docker**
 
 ```bash
-docker compose up --build app              # Trellis UI on http://localhost:8501 with Qdrant
+docker compose up --build app              # UI + worker + Postgres + Redis + Qdrant
 docker compose --profile api up            # optional FastAPI JSON API on http://localhost:8090
 docker compose --profile ingest run --rm ingest   # benchmark ingestion into Qdrant
+```
+
+**AWS EKS (staging)** — Terraform provisions the VPC, EKS cluster, ECR, RDS PostgreSQL,
+ElastiCache Redis, EFS, IRSA and cluster add-ons; a Helm chart deploys the API, UI,
+Celery worker and a **self-hosted Qdrant StatefulSet**. GitHub Actions validates on every
+push/PR and performs a gated staging deploy via OIDC (no static AWS keys). See
+[docs/eks-deployment.md](docs/eks-deployment.md).
+
+```bash
+terraform -chdir=infra/terraform fmt -check -recursive
+terraform -chdir=infra/terraform init -backend=false && terraform -chdir=infra/terraform validate
+helm lint charts/trellis --values charts/trellis/values-staging.yaml
 ```
 
 **Any container platform** — the `Dockerfile` runs Streamlit on `$PORT` (default `8501`),
@@ -214,7 +226,16 @@ list. The important ones:
 | `RETRIEVAL_MODE`, `TOP_K`, `CANDIDATE_K` | `hybrid`, `8`, `50` | Retrieval |
 | `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP` | `record`, `1200`, `150` | Chunking |
 | `UPLOAD_DIR`, `SAMPLE_CORPUS_PATH` | `data/uploads`, `data/sample_docs.jsonl` | UI uploads and sample workspace |
-| `ACCESS_TOKENS`, `ALLOW_ANONYMOUS` | empty, `false` | Access control (fail closed) |
+| `AUTH_MODE` | `tokens` | `tokens` (static dev tokens) \| `oidc` (Keycloak JWTs + SSO, fail closed) |
+| `ACCESS_TOKENS`, `ALLOW_ANONYMOUS` | empty, `false` | Static token auth (only in `tokens` mode; ignored in `oidc` mode) |
+| `OIDC_ISSUER`, `OIDC_AUDIENCE` | empty, `trellis` | Keycloak realm issuer URL and API token audience |
+| `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URI` | empty | Public PKCE client and exact Streamlit callback URL |
+| `OIDC_GROUPS_CLAIM`, `OIDC_ADMIN_ROLE` | `groups`, `trellis:admin` | JWT claim carrying ACL groups; role granting `group:all` |
+| `DATABASE_URL`, `REDIS_URL` | empty, empty | PostgreSQL job store and Celery broker; empty = local runner + memory store |
+| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | `REDIS_URL` | Optional broker/backend overrides |
+| `INGEST_QUEUE`, `JOB_TIMEOUT_S`, `JOB_RETRY_MAX_RETRIES` | `ingest`, `900`, `3` | Celery queue and retry settings |
+| `CONNECTOR_ENCRYPTION_KEY`, `CONNECTOR_ENCRYPTION_KEY_FILE` | empty | AES-256-GCM key for encrypted OAuth tokens and webhook secrets |
+| `WEBHOOK_REPLAY_WINDOW_S`, `CONNECTOR_BACKFILL_CHUNK_SIZE` | `300`, `50` | Webhook replay window and backfill batch size |
 
 `auto` uses OpenRouter when a key is configured and the offline fallback otherwise. An
 explicit `openrouter` provider with no key fails fast with a clear error. Changing the
@@ -244,9 +265,14 @@ The FastAPI service (`src/entsearch/api.py`) exposes:
 - `POST /search` — hybrid/semantic/keyword retrieval with timings
 - `POST /answer` — cited answer, citations, contexts, verification flags, latency and usage
 - `GET /documents/{doc_id}` — full document text for a source panel
+- `POST /ingest` — queue uploaded `.txt`/`.md`/`.jsonl` files for background ingestion (`202` + `job_id`)
+- `GET /jobs`, `GET /jobs/{job_id}` — inspect job status, result and errors
+- `POST /webhooks/{provider}` — provider-signed webhook (`slack`, `github`, `confluence`, `gdrive`)
+- `GET /connectors`, `POST /connectors/{provider}`, `POST /connectors/{provider}/backfill` — admin connector management
 
-Callers authenticate with `Authorization: Bearer <token>` or `X-API-Key`. OpenRouter failures
-are returned as HTTP `502` with a concise message. The interactive docs are at `/docs`.
+In `tokens` mode callers authenticate with `Authorization: Bearer <token>` or `X-API-Key`;
+in `oidc` mode they present a Keycloak JWT in `Authorization: Bearer <token>`. OpenRouter
+failures are returned as HTTP `502` with a concise message. The interactive docs are at `/docs`.
 
 ## Access control
 
@@ -260,8 +286,42 @@ Two layers, both required:
 
 Documents get their ACL from `config/access_policy.json` (`source_type_groups`) or an
 explicit `allowed_groups` field. `group:all` marks public documents and is also the admin
-marker. Malformed `ACCESS_TOKENS` stops startup rather than failing open. The Streamlit UI
-shows an access-token gate when tokens are configured or anonymous access is disabled.
+marker. Malformed `ACCESS_TOKENS` or invalid OIDC settings stop startup rather than
+failing open.
+
+### Enterprise IAM (Keycloak OIDC / SAML 2.0)
+
+Set `AUTH_MODE=oidc` to replace static tokens with Keycloak-issued OIDC JWTs. Keycloak
+brokers SAML 2.0 or external OIDC identity providers, so the app only verifies JWT
+signatures against JWKS (with caching and rotation), `iss`, `aud`, `exp`, `nbf` and
+allowed asymmetric algorithms (`RS*`, `ES*`, `PS*`). Group/role claims become
+`Principal.groups` and feed the same two ACL layers above; `OIDC_ADMIN_ROLE` grants the
+admin `group:all` marker. The Streamlit workspace uses Authorization Code + PKCE (S256)
+with a single-use `state` and `nonce`, and shows a **Sign in with SSO** gate instead of
+the token field. `ALLOW_ANONYMOUS` and `ACCESS_TOKENS` are ignored in `oidc` mode.
+
+See [docs/keycloak.md](docs/keycloak.md) for realm, client, mapper and SAML broker setup.
+
+### Background ingestion queue
+
+With `DATABASE_URL` and `REDIS_URL` set, uploads from the Library tab and `POST /ingest`
+create a durable job in PostgreSQL and are processed by Celery workers
+(`celery -A entsearch.tasks.celery_app worker --queues=ingest`). Job records carry status,
+attempts, results and errors; transient failures retry with exponential backoff.
+Incremental document jobs delete a document's old Qdrant chunks before upserting new ones,
+and `sparse_stats` keeps BM25 corpus statistics in PostgreSQL with a
+`rebuild_sparse_stats` reconciliation job. Without a database or broker, the same code
+runs via a local thread runner with an in-memory store so offline demos and tests need no
+external services. See [docs/ingestion-queue.md](docs/ingestion-queue.md).
+
+### Real data connectors
+
+Slack, GitHub, Confluence and Google Drive sync through signed webhooks plus OAuth-backed
+backfill. Webhook signatures and replay windows are checked before delivery-ID
+deduplication; credentials are encrypted with AES-256-GCM in PostgreSQL; ACL groups
+(`channel:`, `repo:`, `team:`, `space:`, `group:`, `user:`, `domain:`) map directly to the
+Keycloak JWT claims used by retrieval filters. Permission changes emit tombstones for
+affected documents and trigger a backfill. See [docs/connectors.md](docs/connectors.md).
 
 ## Evaluation
 
@@ -291,10 +351,19 @@ The suite is fully offline:
   Open workspace transition, sample workspace, question answering, private workspace gate,
   friendly OpenRouter error) and static landing assertions.
 - `tests/test_api.py` — JSON API endpoints, document security, validation and headers.
+- `tests/test_oidc.py` — OIDC config fail-closed checks, JWKS discovery/rotation, JWT claim
+  validation, PKCE login flow, API ACL enforcement with Keycloak tokens, and UI callback/expiry.
+- `tests/test_jobs.py` — job store CRUD and migrations, incremental upsert/delete without
+  orphan chunks, BM25 stats rebuild, Celery task routing, API `/ingest` + `/jobs`, and UI
+  job history.
+- `tests/test_connectors.py` — AES-GCM credential encryption, OAuth/GitHub App JWT,
+  signed webhooks for all four providers, delivery dedupe, ACL revocation/backfill, and
+  admin connector endpoints.
 - `tests/test_smoke.py`, `tests/test_access_control.py`, `tests/test_chunking.py`,
   `tests/test_store.py`, `tests/test_eval.py` — pipeline, ACL, chunking, store and eval.
 
-Current result: **99 passed**, `ruff` clean.
+Current result: **133 passed**, `ruff` clean; `terraform validate` and
+`helm lint` / `kubeconform` clean.
 
 ## Project structure
 
@@ -314,22 +383,40 @@ src/entsearch/
   loaders.py                  JSONL, benchmark .txt directories, .txt/.md uploads
   eval/                       Metrics, runner and OpenRouter-backed judge
   retrieve.py, sparse.py, store.py, chunking.py, access.py, models.py
+  oidc.py                     Keycloak JWT verification and PKCE login flow
+  db.py                       PostgreSQL job store + migrations, memory fallback
+  jobs.py                     JobManager, local runner and Celery dispatch
+  tasks.py                    Celery app and retryable ingestion task
+  migrations/                 001 jobs/storage, 002 connector installations & dedupe
+  connectors/                 Slack, GitHub, Confluence, Drive + OAuth, AES-GCM, service
 config/access_policy.json     Source type → group mapping
 data/sample_docs.jsonl        Bundled 12-document sample workspace
+docs/keycloak.md              Keycloak realm, client, mapper and SAML broker setup
+docs/ingestion-queue.md       PostgreSQL/Celery operations and job lifecycle
+docs/connectors.md            OAuth, webhook and ACL setup for all four connectors
+docs/eks-deployment.md        EKS Terraform, Helm, Qdrant StatefulSet and CI/CD operations
 .streamlit/config.toml        Light Apple-style theme and server defaults
-tests/                        Offline pytest suite (99 tests)
-Dockerfile, docker-compose.yml, requirements.txt, .github/workflows/ci.yml
+tests/                        Offline pytest suite (133 tests)
+Dockerfile, docker-compose.yml, requirements.txt
+.github/workflows/            ci.yml, terraform-plan.yml, deploy-staging.yml
+infra/terraform/              EKS, RDS, ElastiCache, EFS, ECR, IRSA, add-ons
+charts/trellis/               API, UI, worker and self-hosted Qdrant StatefulSet
 ```
 
 ## Known limitations and next steps
 
 - **Live OpenRouter inference has not been executed in this environment** because no API
   key was available; only keyless 401 handling and mock-transport tests ran. Next step:
-  set `OPENROUTER_API_KEY`, run `uv run entsearch ingest --path data/sample_docs.jsonl
-  --recreate`, ask a suggestion in the UI, and optionally run `entsearch eval` with the
-  judge model.
+  set `OPENROUTER_API_KEY` in `.env` and run `uv run python scripts/verify_live.py` to
+  check live ingestion, health, hybrid search, a cited answer and an unsupported-question
+  refusal; optionally run `entsearch eval` with the judge model.
 - Embedded Qdrant (`QDRANT_LOCAL_PATH`) is single-process. Use `QDRANT_URL` (Docker
-  Compose, Qdrant Cloud or a managed Qdrant) for multiple replicas.
+  Compose or an external Qdrant server) for multiple replicas. On EKS the chart deploys a
+  **self-hosted Qdrant StatefulSet** with persistent gp3 volumes (no Qdrant Cloud).
+- **Live EKS apply has not been executed here** — it requires your AWS account, OIDC role,
+  S3 state bucket, Keycloak realm and DNS. Terraform/Helm/CI templates are locally
+  validated; follow [docs/eks-deployment.md](docs/eks-deployment.md) to run the gated
+  staging deployment.
 - Offline demo answers are extractive snippets, not generated prose. They exercise the
   citation/refusal path but are intentionally labelled as offline demo mode in the UI.
 - Changing `EMBEDDING_MODEL`/`EMBEDDING_DIM` requires re-ingesting with `--recreate`.

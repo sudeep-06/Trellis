@@ -51,7 +51,7 @@ class ChunkStore:
         )
         if not self.is_local:
             # Payload indexes only matter on a Qdrant server; local mode ignores them.
-            for field in ("doc_id", "source_type"):
+            for field in ("doc_id", "source_type", "acl"):
                 self.client.create_payload_index(
                     collection_name=self.collection,
                     field_name=field,
@@ -190,6 +190,18 @@ class ChunkStore:
             query_filter=query_filter,
         ).points
         return [self._to_chunk(hit, hit.score) for hit in fused]
+
+    def delete_document(self, doc_id: str, *, wait: bool = True) -> None:
+        """Delete every chunk belonging to one document (incremental updates/revocations)."""
+        if not self.client.collection_exists(self.collection):
+            return
+        self.client.delete(
+            self.collection,
+            points_selector=models.Filter(
+                must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
+            ),
+            wait=wait,
+        )
 
     def get_document(self, doc_id: str, limit: int = 500) -> list[RetrievedChunk]:
         """Every chunk of one document, ordered by chunk index."""

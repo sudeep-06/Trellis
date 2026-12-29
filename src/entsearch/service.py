@@ -171,6 +171,8 @@ class SearchService:
             },
             "access_control": {
                 "policy": self.settings.access_policy_path,
+                "auth_mode": self.settings.active_auth_mode,
+                "oidc_issuer": self.settings.oidc_issuer or None,
                 "tokens_configured": bool(self.settings.access_tokens),
                 "anonymous_allowed": self.settings.allow_anonymous,
             },

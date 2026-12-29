@@ -120,6 +120,43 @@ class Settings(BaseSettings):
     # Fail closed: without tokens, every request is rejected unless this is set on purpose.
     allow_anonymous: bool = False
 
+    # Authentication: tokens (legacy/static) | oidc (Keycloak JWTs + authorization code flow)
+    auth_mode: str = "tokens"
+    oidc_issuer: str = ""
+    oidc_audience: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = ""
+    oidc_scope: str = "openid profile email"
+    oidc_jwks_url: str = ""
+    oidc_authorization_endpoint: str = ""
+    oidc_token_endpoint: str = ""
+    # Dot-separated claim path that carries group/role names, e.g. "groups" or "realm_access.roles".
+    oidc_groups_claim: str = "groups"
+    # Presence of this group, role or scope grants the admin marker `group:all`.
+    oidc_admin_role: str = "trellis:admin"
+    oidc_algorithms: str = "RS256"
+    oidc_leeway_s: int = 30
+    oidc_jwks_cache_ttl_s: int = 300
+    oidc_state_ttl_s: int = 300
+
+    # Background ingestion queue & durable job storage (Phase 3B)
+    # Empty database_url / redis_url keeps the offline local job runner and memory store.
+    database_url: str = ""
+    redis_url: str = ""
+    celery_broker_url: str = ""
+    celery_result_backend: str = ""
+    ingest_queue: str = "ingest"
+    job_timeout_s: int = 900
+    job_retry_max_retries: int = 3
+
+    # Real data connectors (Phase 3C)
+    # 32-byte base64url/hex key, or a path to a mounted key file (e.g. KMS-decrypted secret).
+    connector_encryption_key: str = ""
+    connector_encryption_key_file: str = ""
+    webhook_replay_window_s: int = 300
+    connector_backfill_chunk_size: int = 50
+
     def _key_for(self, provider: str) -> str:
         return str(getattr(self, f"{provider}_api_key", "") or "").strip()
 
@@ -175,6 +212,14 @@ class Settings(BaseSettings):
                 return OFFLINE_PROVIDERS[kind]
             return "openrouter"
         return value
+
+    @property
+    def active_auth_mode(self) -> str:
+        """Validated auth mode. An unknown value fails closed rather than falling back."""
+        mode = (self.auth_mode or "tokens").strip().lower()
+        if mode not in {"tokens", "oidc"}:
+            raise ValueError(f"auth_mode must be 'tokens' or 'oidc', got {self.auth_mode!r}")
+        return mode
 
     @property
     def collections_dir(self) -> Path:

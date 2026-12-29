@@ -13,17 +13,27 @@ from __future__ import annotations
 import secrets
 import time
 from contextlib import asynccontextmanager
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .access import ADMIN, Principal, parse_access_tokens
 from .config import get_settings
+from .connectors.base import ConnectorError
+from .jobs import JobManager
+from .loaders import TEXT_SUFFIXES
 from .models import RetrievedChunk
+from .oidc import AuthError, OidcConfig, OidcVerifier, extract_bearer
 from .openrouter import OpenRouterError
 from .service import SearchService
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+UPLOAD_FILES = File(...)
+CONNECTOR_BODY = Body(...)
+BACKFILL_BODY = Body(default={})
 
 VERSION = "0.2.0"
 
@@ -84,6 +94,17 @@ class AnswerResponse(BaseModel):
     usage: dict[str, float] = Field(default_factory=dict)
 
 
+class JobOut(BaseModel):
+    job_id: str
+    kind: str
+    status: str
+    result: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    attempts: int = 0
+    created_at: str
+    updated_at: str
+
+
 def _chunk_out(chunk: RetrievedChunk) -> ChunkOut:
     return ChunkOut(
         chunk_id=chunk.chunk_id,
@@ -101,11 +122,18 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         settings = get_settings()
-        # A malformed token config must stop startup, not fail open at request time.
-        app.state.tokens = parse_access_tokens(settings.access_tokens)
+        mode = settings.active_auth_mode
+        # A malformed token/OIDC config must stop startup, not fail open at request time.
+        app.state.tokens = parse_access_tokens(settings.access_tokens) if mode == "tokens" else {}
+        app.state.oidc = OidcVerifier(OidcConfig.from_settings(settings)) if mode == "oidc" else None
+        if app.state.oidc is not None:
+            app.state.oidc.warmup()
         app.state.service = SearchService(settings)
+        app.state.job_manager = JobManager(settings, qdrant_store=app.state.service.store)
         yield
         app.state.service.close()
+        if app.state.oidc is not None:
+            app.state.oidc.close()
 
     app = FastAPI(
         title="Trellis API",
@@ -133,8 +161,28 @@ def create_app() -> FastAPI:
         return request.app.state.service
 
     def principal(request: Request) -> Principal:
-        """Resolve the caller from `Authorization: Bearer <token>` or `X-API-Key`."""
+        """Resolve the caller from a Keycloak JWT (oidc) or a static token (tokens)."""
         settings = service(request).settings
+        if settings.active_auth_mode == "oidc":
+            verifier: OidcVerifier | None = getattr(request.app.state, "oidc", None)
+            if verifier is None:
+                raise HTTPException(status_code=401, detail="OIDC is not initialized")
+            token = extract_bearer(request.headers.get("authorization", ""))
+            if not token:
+                raise HTTPException(
+                    status_code=401,
+                    detail="missing bearer token",
+                    headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                )
+            try:
+                return verifier.verify(token)
+            except AuthError:
+                raise HTTPException(
+                    status_code=401,
+                    detail="invalid or expired token",
+                    headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                ) from None
+
         tokens: dict[str, Principal] = getattr(request.app.state, "tokens", {})
         header = request.headers.get("authorization", "")
         token = header[7:].strip() if header.lower().startswith("bearer ") else ""
@@ -170,6 +218,24 @@ def create_app() -> FastAPI:
         if not svc.store.count():
             raise HTTPException(status_code=503, detail="index is empty: run `entsearch ingest` first")
 
+    def require_admin(request: Request) -> Principal:
+        caller = principal(request)
+        if not caller.sees_everything:
+            raise HTTPException(status_code=403, detail="admin access required")
+        return caller
+
+    def connector_service(request: Request):
+        from .connectors import CredentialCipher
+        from .connectors.service import ConnectorService
+
+        try:
+            cipher = CredentialCipher.from_settings(service(request).settings)
+        except ConnectorError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+        return ConnectorService(
+            request.app.state.job_manager, settings=service(request).settings, cipher=cipher
+        )
+
     @app.get("/")
     def root() -> dict:
         return {
@@ -177,12 +243,139 @@ def create_app() -> FastAPI:
             "version": VERSION,
             "docs": "/docs",
             "health": "/health",
-            "endpoints": ["/search", "/answer", "/documents/{doc_id}", "/health"],
+            "endpoints": [
+                "/search",
+                "/answer",
+                "/documents/{doc_id}",
+                "/ingest",
+                "/jobs",
+                "/jobs/{job_id}",
+                "/webhooks/{provider}",
+                "/connectors",
+                "/connectors/{provider}/backfill",
+                "/health",
+            ],
         }
 
     @app.get("/health")
     def health(request: Request) -> dict:
-        return service(request).health()
+        payload = service(request).health()
+        settings = service(request).settings
+        payload["queue"] = {
+            "mode": request.app.state.job_manager.mode,
+            "queue": settings.ingest_queue,
+            "database": "postgres" if settings.database_url else "memory",
+        }
+        return payload
+
+    @app.post("/ingest", status_code=202, response_model=JobOut)
+    def ingest_files(request: Request, files: list[UploadFile] = UPLOAD_FILES) -> JobOut:
+        """Queue uploaded text/Markdown/JSONL files for background ingestion."""
+        svc = service(request)
+        principal(request)
+        settings = svc.settings
+        upload_dir = Path(settings.upload_dir)
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        paths: list[str] = []
+        for uploaded in files:
+            name = Path(uploaded.filename or "").name
+            if Path(name).suffix.lower() not in (TEXT_SUFFIXES | {".jsonl"}):
+                raise HTTPException(status_code=400, detail=f"unsupported file type: {name!r}")
+            raw = uploaded.file.read(MAX_UPLOAD_BYTES + 1)
+            if len(raw) > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail=f"file too large: {name}")
+            if not raw:
+                continue
+            destination = upload_dir / name
+            destination.write_bytes(raw)
+            paths.append(str(destination))
+        if not paths:
+            raise HTTPException(status_code=400, detail="no supported files were uploaded")
+        job = request.app.state.job_manager.submit_paths(paths, background=True)
+        return JobOut(**job.to_dict())
+
+    @app.get("/jobs", response_model=list[JobOut])
+    def list_jobs(request: Request, limit: int = 20) -> list[JobOut]:
+        principal(request)
+        jobs = request.app.state.job_manager.store.list_jobs(limit=limit)
+        return [JobOut(**job.to_dict()) for job in jobs]
+
+    @app.get("/jobs/{job_id}", response_model=JobOut)
+    def get_job(job_id: str, request: Request) -> JobOut:
+        principal(request)
+        job = request.app.state.job_manager.store.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return JobOut(**job.to_dict())
+
+    @app.post("/webhooks/{provider}")
+    async def webhook(provider: str, request: Request):
+        """Signed provider webhook. Authenticated by the provider's signature, not a Trellis token."""
+        body = await request.body()
+        try:
+            result = connector_service(request).handle_webhook(
+                provider, dict(request.headers), body
+            )
+        except ConnectorError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from None
+        if result.ack:
+            return JSONResponse({"challenge": result.ack})
+        if not result.job_id and not result.documents and not result.deleted_ids:
+            return JSONResponse({"status": "duplicate"})
+        return JSONResponse(
+            {"status": "ok", "job_id": result.job_id, "documents": len(result.documents)},
+            status_code=202,
+        )
+
+    @app.get("/connectors")
+    def list_connectors(request: Request) -> list[dict]:
+        require_admin(request)
+        svc = connector_service(request)
+        return [
+            {
+                "installation_id": inst.installation_id,
+                "provider": inst.provider,
+                "tenant_id": inst.tenant_id,
+                "status": inst.status,
+                "cursor": inst.cursor,
+                "last_sync_at": inst.last_sync_at,
+                "last_error": inst.last_error,
+            }
+            for inst in svc.store.list_installations()
+        ]
+
+    @app.post("/connectors/{provider}", status_code=201)
+    def install_connector(provider: str, request: Request, payload: dict = CONNECTOR_BODY) -> dict:
+        require_admin(request)
+        svc = connector_service(request)
+        try:
+            inst = svc.install(
+                provider,
+                credentials=payload.get("credentials") or {},
+                installation_id=payload.get("installation_id"),
+                webhook_secret=payload.get("webhook_secret"),
+                tenant_id=str(payload.get("tenant_id") or "default"),
+                cursor=payload.get("cursor"),
+            )
+        except ConnectorError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {
+            "installation_id": inst.installation_id,
+            "provider": inst.provider,
+            "status": inst.status,
+        }
+
+    @app.post("/connectors/{provider}/backfill", status_code=202)
+    def backfill_connector(
+        provider: str, request: Request, payload: dict = BACKFILL_BODY
+    ) -> dict:
+        require_admin(request)
+        svc = connector_service(request)
+        installation_id = payload.get("installation_id") or f"{provider}:{payload.get('team_id') or ''}"
+        try:
+            return svc.start_backfill(installation_id, source_id=payload.get("source_id"))
+        except ConnectorError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
 
     @app.get("/documents/{doc_id}", response_model=DocumentResponse)
     def document(doc_id: str, request: Request) -> DocumentResponse:
