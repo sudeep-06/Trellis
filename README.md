@@ -237,7 +237,7 @@ list. The important ones:
 | `JUDGE_MODEL` | `openai/gpt-5-mini` | Eval judge model |
 | `QDRANT_URL`, `QDRANT_LOCAL_PATH`, `QDRANT_COLLECTION` | empty, `data/qdrant`, `enterprise_search` | Vector store |
 | `RETRIEVAL_MODE`, `TOP_K`, `CANDIDATE_K` | `hybrid`, `8`, `50` | Retrieval |
-| `HYBRID_SEMANTIC_WEIGHT`, `HYBRID_KEYWORD_WEIGHT` | `1.0`, `1.0` | Weighted RRF branch weights for hybrid retrieval (`1.0`/`1.0` is the Qdrant default) |
+| `HYBRID_SEMANTIC_WEIGHT`, `HYBRID_KEYWORD_WEIGHT` | `8.0`, `1.0` | Weighted RRF branch weights for hybrid retrieval (8:1 tuned default; `1.0`/`1.0` = Qdrant equal weights) |
 | `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP` | `record`, `1200`, `150` | Chunking |
 | `UPLOAD_DIR`, `SAMPLE_CORPUS_PATH` | `data/uploads`, `data/sample_docs.jsonl` | UI uploads and sample workspace |
 | `AUTH_MODE` | `tokens` | `tokens` (static dev tokens) \| `oidc` (Keycloak JWTs + SSO, fail closed) |
@@ -257,11 +257,12 @@ embedding model or dimension requires re-ingesting with `--recreate`. For a loca
 embedder with no API key, install the optional extra (`uv sync --extra local`), set
 `EMBEDDING_PROVIDER=sentence-transformers` and `EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2`
 (384 dimensions; optionally `EMBEDDING_DEVICE=mps` on Apple Silicon), then ingest with
-`--recreate`. For a local reranker, set `RERANK_PROVIDER=cross-encoder` and
-`RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2` (optionally `RERANK_DEVICE=mps`). Hybrid
-retrieval uses Qdrant weighted RRF; raise `HYBRID_SEMANTIC_WEIGHT` above
-`HYBRID_KEYWORD_WEIGHT` (for example `2.0` vs `1.0`) for a semantic-heavy mix, or pass
-`--semantic-weight` / `--keyword-weight` to `entsearch eval`.
+`--recreate`. For an opt-in local reranker, set `RERANK_PROVIDER=cross-encoder` and
+`RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2` (optionally `RERANK_DEVICE=mps`); the
+cross-encoder trades roughly 35x p50 latency for higher precision and citation accuracy in
+the benchmark below. Hybrid retrieval uses Qdrant weighted RRF with a semantic-heavy 8:1
+default (`HYBRID_SEMANTIC_WEIGHT=8.0`, `HYBRID_KEYWORD_WEIGHT=1.0`); set both to `1.0` for
+equal-weight RRF, or pass `--semantic-weight` / `--keyword-weight` to `entsearch eval`.
 `.env.example` sets `ALLOW_ANONYMOUS=true` for local demos only; the code
 default remains `false`.
 
@@ -372,7 +373,7 @@ Only the RRF weights and reranker differ between these runs. Python 3.12.16,
 
 | Semantic weight | Precision@8 | Recall@8 | nDCG@8 | Citation accuracy | Citation validity | Report (`results/`) |
 |---:|---:|---:|---:|---:|---:|---|
-| 1.0 (current hybrid) | 0.216 | 0.751 | 0.654 | 0.346 | 1.000 | `eval-20261230-105004.json` |
+| 1.0 (prior equal-weight default) | 0.216 | 0.751 | 0.654 | 0.346 | 1.000 | `eval-20261230-105004.json` |
 | 1.5 | 0.219 | 0.758 | 0.659 | 0.351 | 1.000 | `eval-20261230-103433.json` |
 | 2.0 | 0.223 | 0.761 | 0.661 | 0.356 | 1.000 | `eval-20261230-103459.json` |
 | 3.0 | 0.231 | 0.775 | 0.670 | 0.366 | 1.000 | `eval-20261230-103524.json` |
@@ -385,36 +386,39 @@ Only the RRF weights and reranker differ between these runs. Python 3.12.16,
 | 20.0 | 0.243 | 0.795 | 0.707 | 0.406 | 0.996 | `eval-20261230-103815.json` |
 
 Semantic-heavy fusion improves precision, recall, nDCG and citation accuracy up to about
-8:1. **8:1** was selected for the reranker test because it has the highest recall@8 in the
-sweep and a strong precision/citation-accuracy balance. 10:1 has marginally higher citation
-accuracy (0.417 vs 0.407) and nDCG@8 (0.707 vs 0.705), but lower precision and recall
-(0.251/0.812 vs 0.254/0.814) and the same validity (0.998).
+8:1. **8:1 is the default hybrid weighting** and was used for the reranker test because it
+has the highest recall@8 in the sweep and a strong precision/citation-accuracy balance.
+10:1 has marginally higher citation accuracy (0.417 vs 0.407) and nDCG@8 (0.707 vs 0.705),
+but lower precision and recall (0.251/0.812 vs 0.254/0.814) and the same validity (0.998).
 
 **Final controlled comparison (same-session runs on the same index):**
 
 | Configuration | Fusion (sem:kw) | Reranker | Precision@8 | Recall@8 | nDCG@8 | MRR | Citation accuracy | Citation validity | p50 latency | p95 latency |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Current hybrid (default) | 1:1 | lexical | 0.216 | 0.751 | 0.654 | 0.655 | 0.346 | 1.000 | 26.22 ms | 52.37 ms |
-| Tuned fusion only | 8:1 | lexical | 0.254 | 0.814 | 0.705 | 0.701 | 0.407 | 0.998 | 27.43 ms | 45.71 ms |
-| **Best config** | **8:1** | **cross-encoder** | **0.273** | **0.806** | **0.755** | **0.781** | **0.452** | **0.992** | **957.92 ms** | **1,500.88 ms** |
+| Prior default (1:1 RRF) | 1:1 | lexical | 0.216 | 0.751 | 0.654 | 0.655 | 0.346 | 1.000 | 26.22 ms | 52.37 ms |
+| **New default (8:1 RRF)** | **8:1** | **lexical** | **0.254** | **0.814** | **0.705** | **0.701** | **0.407** | **0.998** | **27.43 ms** | **45.71 ms** |
+| Opt-in best-quality config | 8:1 | cross-encoder | 0.273 | 0.806 | 0.755 | 0.781 | 0.452 | 0.992 | 957.92 ms | 1,500.88 ms |
 
-- **Best vs current hybrid:** precision@8 **+0.057 (+26.3%)**, recall@8 **+0.055 (+7.3%)**,
+- **Best-quality vs prior 1:1 default:** precision@8 **+0.057 (+26.3%)**, recall@8 **+0.055 (+7.3%)**,
   nDCG@8 **+0.101 (+15.4%)**, MRR **+0.126 (+19.2%)**, citation accuracy **+0.105 (+30.3%)**;
   context precision/recall 0.420/0.784 vs 0.330/0.722. Latency rises from 26.22 ms to
   957.92 ms p50 (**36.5x**) and 52.37 ms to 1,500.88 ms p95 (**28.7x**). The cross-encoder
   stage alone has p95 1,309.18 ms; the 500-question run took 516.8 s vs 15.1 s.
-- **Best config details:** `RERANK_PROVIDER=cross-encoder`,
+- **Best-quality config details:** `RERANK_PROVIDER=cross-encoder`,
   `RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2`, `RERANK_DEVICE=mps`, batch size 32,
   `HYBRID_SEMANTIC_WEIGHT=8.0`, `HYBRID_KEYWORD_WEIGHT=1.0`. Latency is end-to-end
   `SearchService.answer()` excluding model load and two warm-up calls; only MPS was measured
   for the full cross-encoder run.
-- **Fusion tuning alone:** 8:1 with the lexical reranker raises precision@8 by 17.5%,
-  recall@8 by 8.3%, nDCG@8 by 7.7% and citation accuracy by 17.5% at essentially unchanged
-  latency (p50 27.43 ms, p95 45.71 ms).
-- **Tradeoffs:** the cross-encoder has slightly lower recall@8 than 8:1 with the lexical
-  reranker (0.806 vs 0.814) and lowers citation validity from 1.000 to 0.992 (496/500 valid
-  answers); it refuses 2 of 30 no-ground-truth questions vs 0 for the current hybrid. Defaults
-  remain `1.0`/`1.0` and `auto` reranking for compatibility; the tuned settings are opt-in.
+- **New default (fusion tuning alone):** 8:1 with the lexical reranker raises precision@8 by
+  17.5%, recall@8 by 8.3%, nDCG@8 by 7.7% and citation accuracy by 17.5% at essentially
+  unchanged latency (p50 27.43 ms, p95 45.71 ms).
+- **Tradeoffs:** the cross-encoder has slightly lower recall@8 than the new 8:1 lexical
+  default (0.806 vs 0.814), lowers citation validity from 0.998 to 0.992 (496/500 valid
+  answers), and refuses 2 of 30 no-ground-truth questions vs 1 for the new default and 0 for
+  the prior default. Against the new 8:1 lexical default, p50 rises from 27.43 ms to
+  957.92 ms (~35x) and p95 from 45.71 ms to 1,500.88 ms (~33x). The cross-encoder stays
+  opt-in via `RERANK_PROVIDER=cross-encoder`; defaults are 8:1 RRF with the existing `auto`
+  reranker behavior (lexical offline).
 - **Baseline note:** the 2026-12-29 MiniLM hybrid run measured 0.216/0.754/0.346 with p50
   29.45 ms. The same-session 1:1 rerun above (0.216/0.751/0.346) is used for all deltas, so
   small differences from the earlier run are run-to-run variation.
@@ -432,20 +436,19 @@ export HF_HUB_OFFLINE=1 OPENROUTER_API_KEY= \
   EMBEDDING_DEVICE=cpu GENERATION_PROVIDER=extractive \
   RERANK_PROVIDER=lexical QDRANT_URL=http://127.0.0.1:6333
 
-# Weight sweep: repeat with --semantic-weight 1.5 2 3 5 6 7 8 10 12 20
-uv run entsearch eval --questions data/questions.jsonl --modes hybrid --top-k 8 --warmup 2 \
-  --semantic-weight 8.0 --keyword-weight 1.0
+# New default: 8:1 RRF + lexical reranker (use --semantic-weight to sweep other weights)
+uv run entsearch eval --questions data/questions.jsonl --modes hybrid --top-k 8 --warmup 2
 
-# Best config: 8:1 fusion + local cross-encoder on MPS
+# Opt-in local cross-encoder on MPS (~35x p50 latency vs lexical)
 RERANK_PROVIDER=cross-encoder \
 RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2 RERANK_DEVICE=mps \
-uv run entsearch eval --questions data/questions.jsonl --modes hybrid --top-k 8 --warmup 2 \
-  --semantic-weight 8.0 --keyword-weight 1.0
+uv run entsearch eval --questions data/questions.jsonl --modes hybrid --top-k 8 --warmup 2
 ```
 
-Raw reports are the gitignored `results/eval-20261230-105004.json` (current hybrid),
-`results/eval-20261230-105027.json` (8:1 lexical) and `results/eval-20261230-104930.json`
-(8:1 cross-encoder); the remaining sweep reports are named in the table.
+Raw reports are the gitignored `results/eval-20261230-105004.json` (prior 1:1 default),
+`results/eval-20261230-105027.json` (new 8:1 lexical default) and
+`results/eval-20261230-104930.json` (opt-in 8:1 cross-encoder); the remaining sweep reports
+are named in the table.
 
 ### Earlier embedder comparison (2026-12-29)
 

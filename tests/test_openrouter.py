@@ -550,6 +550,8 @@ def test_retriever_passes_hybrid_fusion_weights_to_store() -> None:
 def test_hybrid_weights_must_be_positive() -> None:
     from pydantic import ValidationError
 
+    assert Settings.model_fields["hybrid_semantic_weight"].default == 8.0
+    assert Settings.model_fields["hybrid_keyword_weight"].default == 1.0
     with pytest.raises(ValidationError):
         Settings(_env_file=None, hybrid_semantic_weight=0)
     with pytest.raises(ValidationError):

@@ -95,8 +95,8 @@ class Settings(BaseSettings):
     retrieval_mode: str = "hybrid"  # keyword | semantic | hybrid
     top_k: int = 8
     candidate_k: int = 50
-    # Weighted RRF branch weights for hybrid retrieval (equal weights = Qdrant default).
-    hybrid_semantic_weight: float = Field(default=1.0, gt=0)
+    # Weighted RRF branch weights for hybrid retrieval (8:1 tuned default; 1:1 = Qdrant equal weights).
+    hybrid_semantic_weight: float = Field(default=8.0, gt=0)
     hybrid_keyword_weight: float = Field(default=1.0, gt=0)
     upsert_batch_size: int = 128
 
