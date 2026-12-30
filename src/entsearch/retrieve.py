@@ -73,6 +73,8 @@ class Retriever:
                 candidate_k,
                 source_types,
                 groups,
+                semantic_weight=self.settings.hybrid_semantic_weight,
+                keyword_weight=self.settings.hybrid_keyword_weight,
             )
         timings["retrieve_ms"] = round((time.perf_counter() - start) * 1000, 2)
 

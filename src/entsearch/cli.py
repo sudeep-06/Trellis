@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from dataclasses import asdict
 from pathlib import Path
 
@@ -13,6 +14,16 @@ from .config import get_settings
 from .eval.run import EvalConfig, evaluate, load_questions, to_markdown
 from .models import RetrievedChunk
 from .service import SearchService
+
+
+def _positive_float(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from exc
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number greater than 0")
+    return number
 
 
 def _fmt(chunk: RetrievedChunk) -> str:
@@ -130,7 +141,15 @@ def cmd_eval(args: argparse.Namespace) -> int:
         groups=args.groups or ["group:all"],
     )
     questions = load_questions(config.questions_path, config.limit, config.question_types)
-    payload = evaluate(questions, config=config, settings=get_settings())
+    settings = get_settings()
+    overrides: dict[str, float] = {}
+    if args.semantic_weight is not None:
+        overrides["hybrid_semantic_weight"] = args.semantic_weight
+    if args.keyword_weight is not None:
+        overrides["hybrid_keyword_weight"] = args.keyword_weight
+    if overrides:
+        settings = settings.model_copy(update=overrides)
+    payload = evaluate(questions, config=config, settings=settings)
     print(to_markdown(payload))
     print(f"\nreport: {payload['report_path']}")
     return 0
@@ -222,6 +241,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default="results")
     p.add_argument("--answers", default=None, help="directory for benchmark-format answers")
     p.add_argument("--warmup", type=int, default=2)
+    p.add_argument(
+        "--semantic-weight", type=_positive_float, default=None, help="override HYBRID_SEMANTIC_WEIGHT"
+    )
+    p.add_argument(
+        "--keyword-weight", type=_positive_float, default=None, help="override HYBRID_KEYWORD_WEIGHT"
+    )
     p.add_argument("--groups", action="append", help="groups the eval caller belongs to")
     p.set_defaults(func=cmd_eval)
 

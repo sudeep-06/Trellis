@@ -50,7 +50,7 @@ FLOW_STEPS = [
     ),
     (
         "Retrieve",
-        "Dense vectors and BM25 keyword search run together in one Qdrant round trip, then reciprocal-rank fusion blends the two rankings.",
+        "Dense vectors and BM25 keyword search run together in one Qdrant round trip, then weighted reciprocal-rank fusion blends the two rankings.",
     ),
     (
         "Rerank",

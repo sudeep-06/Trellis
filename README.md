@@ -31,7 +31,7 @@ Live OpenRouter inference is the remaining step and needs an API key.**
 | API and CLI | **Complete** | FastAPI service is JSON-only (`/health`, `/search`, `/answer`, `/documents/{doc_id}`, `/`); CLI gained `entsearch ui`; text/Markdown/JSONL uploads are supported. |
 | Access control | **Complete** | Retrieval-time ACL filter + post-retrieval check, fail-closed by default, token gate in the UI/API. |
 | Sample workspace | **Complete** | `data/sample_docs.jsonl`: 12 documents across GitHub, Confluence, Slack, Jira, Linear, Gmail, HubSpot and Fireflies. |
-| Tests and lint | **Complete** | `uv run pytest` → **137 passed** offline; `uv run ruff check src tests scripts streamlit_app.py` → clean. |
+| Tests and lint | **Complete** | `uv run pytest` → **142 passed** offline; `uv run ruff check src tests scripts streamlit_app.py` → clean. |
 | Live OpenRouter calls | **Pending API key** | No `OPENROUTER_API_KEY` was available in the build environment. Keyless requests were checked live (401 handling verified); request/response shapes are covered with `httpx.MockTransport`. |
 
 ### What changed in this phase
@@ -63,14 +63,14 @@ Live OpenRouter inference is the remaining step and needs an API key.**
 
 Trellis is a hybrid retrieval-augmented generation system for internal company knowledge
 (GitHub, Confluence, Slack, Jira, Gmail, HubSpot, meeting notes). It combines semantic
-vector search, BM25 lexical search, reciprocal-rank fusion and a rerank model, then asks a
+vector search, BM25 lexical search, weighted reciprocal-rank fusion and a rerank model, then asks a
 chat model for an answer that **must cite the numbered documents it used**. Answers without
 a valid citation are retried once with a stricter instruction and flagged if still
 unsupported; unsupported questions are refused instead of answered.
 
 **OpenRouter is the only hosted model provider.** Embeddings, reranking, answer generation
-and the evaluation judge all use the same `OPENROUTER_API_KEY` (embeddings can alternatively
-run locally with the optional `sentence-transformers` provider):
+and the evaluation judge all use the same `OPENROUTER_API_KEY` (embeddings and reranking can
+alternatively run locally with the optional `sentence-transformers` providers):
 
 | Stage | OpenRouter endpoint | Default model |
 |---|---|---|
@@ -94,6 +94,10 @@ Without a key, Trellis runs in **offline demo mode**:
 
 The offline pipeline has the same shape and citation contract as the live one, so CI, tests
 and local demos work with no network. Setting a key switches every stage to OpenRouter.
+With the optional `local` extra (`uv sync --extra local`), `EMBEDDING_PROVIDER=sentence-transformers`
+runs local dense embeddings (for example `sentence-transformers/all-MiniLM-L6-v2`) and
+`RERANK_PROVIDER=cross-encoder` runs a local cross-encoder reranker (for example
+`cross-encoder/ms-marco-MiniLM-L-6-v2`) without any OpenRouter calls.
 
 ## Retrieval-to-answer pipeline
 
@@ -104,12 +108,13 @@ and local demos work with no network. Setting a key switches every stage to Open
               ┌────────────┴────────────┐
               ▼                         ▼
    Dense vector search          BM25 sparse search        (Qdrant, one round trip)
-   OpenRouter embeddings        local sparse vectors
+   OpenRouter/local embeddings  local sparse vectors
               └────────────┬────────────┘
                            ▼
-                 Reciprocal rank fusion
+              Weighted reciprocal rank fusion
+              (HYBRID_SEMANTIC_WEIGHT / HYBRID_KEYWORD_WEIGHT)
                            ▼
-             OpenRouter rerank (/rerank)
+          OpenRouter/local cross-encoder rerank
                            ▼
           Top context blocks + neighbour expansion
                            ▼
@@ -171,9 +176,11 @@ For live OpenRouter models, set `OPENROUTER_API_KEY` in `.env` and re-ingest wit
 `--recreate` if the embedding model/dimension changed. To use different models, pick IDs
 from `https://openrouter.ai/api/v1/embeddings/models`,
 `https://openrouter.ai/api/v1/rerank/models` or `https://openrouter.ai/models`.
-For a free local semantic embedder, install the optional extra (`uv sync --extra local`)
-and set `EMBEDDING_PROVIDER=sentence-transformers`,
-`EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2`; see [Evaluation](#evaluation).
+For a free local semantic embedder and reranker, install the optional extra
+(`uv sync --extra local`) and set `EMBEDDING_PROVIDER=sentence-transformers`,
+`EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2`,
+`RERANK_PROVIDER=cross-encoder` and
+`RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2`; see [Evaluation](#evaluation).
 
 For an offline demo with no key (recommended for local UI exploration):
 
@@ -224,11 +231,13 @@ list. The important ones:
 | `EMBEDDING_PROVIDER` | `auto` | `auto` \| `openrouter` \| `hashing` \| `sentence-transformers` |
 | `EMBEDDING_MODEL`, `EMBEDDING_DIM` | `openai/text-embedding-3-large`, `3072` | Embedding model and vector size |
 | `EMBEDDING_DEVICE` | empty | Optional torch device for `sentence-transformers` (`cpu`, `mps`, `cuda`) |
-| `RERANK_PROVIDER`, `RERANK_MODEL` | `auto`, `cohere/rerank-4-pro` | `auto` \| `openrouter` \| `lexical` |
+| `RERANK_PROVIDER`, `RERANK_MODEL` | `auto`, `cohere/rerank-4-pro` | `auto` \| `openrouter` \| `lexical` \| `cross-encoder` (local example: `cross-encoder/ms-marco-MiniLM-L-6-v2`) |
+| `RERANK_DEVICE` | empty | Optional torch device for `cross-encoder` (`cpu`, `mps`, `cuda`) |
 | `GENERATION_PROVIDER`, `ANSWER_MODEL` | `auto`, `openai/gpt-5-mini` | `auto` \| `openrouter` \| `extractive` |
 | `JUDGE_MODEL` | `openai/gpt-5-mini` | Eval judge model |
 | `QDRANT_URL`, `QDRANT_LOCAL_PATH`, `QDRANT_COLLECTION` | empty, `data/qdrant`, `enterprise_search` | Vector store |
 | `RETRIEVAL_MODE`, `TOP_K`, `CANDIDATE_K` | `hybrid`, `8`, `50` | Retrieval |
+| `HYBRID_SEMANTIC_WEIGHT`, `HYBRID_KEYWORD_WEIGHT` | `1.0`, `1.0` | Weighted RRF branch weights for hybrid retrieval (`1.0`/`1.0` is the Qdrant default) |
 | `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP` | `record`, `1200`, `150` | Chunking |
 | `UPLOAD_DIR`, `SAMPLE_CORPUS_PATH` | `data/uploads`, `data/sample_docs.jsonl` | UI uploads and sample workspace |
 | `AUTH_MODE` | `tokens` | `tokens` (static dev tokens) \| `oidc` (Keycloak JWTs + SSO, fail closed) |
@@ -248,7 +257,12 @@ embedding model or dimension requires re-ingesting with `--recreate`. For a loca
 embedder with no API key, install the optional extra (`uv sync --extra local`), set
 `EMBEDDING_PROVIDER=sentence-transformers` and `EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2`
 (384 dimensions; optionally `EMBEDDING_DEVICE=mps` on Apple Silicon), then ingest with
-`--recreate`. `.env.example` sets `ALLOW_ANONYMOUS=true` for local demos only; the code
+`--recreate`. For a local reranker, set `RERANK_PROVIDER=cross-encoder` and
+`RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2` (optionally `RERANK_DEVICE=mps`). Hybrid
+retrieval uses Qdrant weighted RRF; raise `HYBRID_SEMANTIC_WEIGHT` above
+`HYBRID_KEYWORD_WEIGHT` (for example `2.0` vs `1.0`) for a semantic-heavy mix, or pass
+`--semantic-weight` / `--keyword-weight` to `entsearch eval`.
+`.env.example` sets `ALLOW_ANONYMOUS=true` for local demos only; the code
 default remains `false`.
 
 ## Command line
@@ -342,7 +356,98 @@ With an OpenRouter key the judge model grades factuality and correctness through
 labels itself `lexical-proxy`. `scripts/fetch_data.py` downloads the EnterpriseRAG-Bench
 questions, gold documents and source slices.
 
-### Measured results (2026-12-29)
+### Measured results (2026-12-30): fusion weights and local cross-encoder
+
+These are real local measurements, not targets. **Shared configuration:** EnterpriseRAG-Bench
+v1.0.0 `questions.jsonl` — all **500 questions** (470 with gold documents, 30 without);
+Qdrant v1.20.3 (local Docker) index of **9,647 documents / 68,928 chunks** — all 722 gold
+documents plus 1,000 background documents per source (9 sources), deduplicated; local
+`sentence-transformers:all-MiniLM-L6-v2:384` embeddings (CPU), `top_k=8`, `candidate_k=50`,
+record chunking 1200/150, weighted RRF (Qdrant `RrfQuery`, default `k=2`), **extractive**
+answers and the **lexical-proxy** judge (`OPENROUTER_API_KEY` empty, no OpenRouter calls).
+Only the RRF weights and reranker differ between these runs. Python 3.12.16,
+`qdrant-client` 1.20.1, `sentence-transformers` 6.3.0, PyTorch 2.16.0, Apple M1, macOS arm64.
+
+**Weight sweep (lexical reranker, keyword weight fixed at 1.0):**
+
+| Semantic weight | Precision@8 | Recall@8 | nDCG@8 | Citation accuracy | Citation validity | Report (`results/`) |
+|---:|---:|---:|---:|---:|---:|---|
+| 1.0 (current hybrid) | 0.216 | 0.751 | 0.654 | 0.346 | 1.000 | `eval-20261230-105004.json` |
+| 1.5 | 0.219 | 0.758 | 0.659 | 0.351 | 1.000 | `eval-20261230-103433.json` |
+| 2.0 | 0.223 | 0.761 | 0.661 | 0.356 | 1.000 | `eval-20261230-103459.json` |
+| 3.0 | 0.231 | 0.775 | 0.670 | 0.366 | 1.000 | `eval-20261230-103524.json` |
+| 5.0 | 0.253 | 0.811 | 0.692 | 0.389 | 1.000 | `eval-20261230-103548.json` |
+| 6.0 | 0.255 | 0.811 | 0.696 | 0.395 | 1.000 | `eval-20261230-103907.json` |
+| 7.0 | 0.254 | 0.809 | 0.698 | 0.398 | 1.000 | `eval-20261230-103935.json` |
+| 8.0 | 0.254 | 0.814 | 0.705 | 0.407 | 0.998 | `eval-20261230-105027.json` |
+| 10.0 | 0.251 | 0.812 | 0.707 | 0.417 | 0.998 | `eval-20261230-104001.json` |
+| 12.0 | 0.250 | 0.810 | 0.709 | 0.412 | 0.996 | `eval-20261230-104028.json` |
+| 20.0 | 0.243 | 0.795 | 0.707 | 0.406 | 0.996 | `eval-20261230-103815.json` |
+
+Semantic-heavy fusion improves precision, recall, nDCG and citation accuracy up to about
+8:1. **8:1** was selected for the reranker test because it has the highest recall@8 in the
+sweep and a strong precision/citation-accuracy balance. 10:1 has marginally higher citation
+accuracy (0.417 vs 0.407) and nDCG@8 (0.707 vs 0.705), but lower precision and recall
+(0.251/0.812 vs 0.254/0.814) and the same validity (0.998).
+
+**Final controlled comparison (same-session runs on the same index):**
+
+| Configuration | Fusion (sem:kw) | Reranker | Precision@8 | Recall@8 | nDCG@8 | MRR | Citation accuracy | Citation validity | p50 latency | p95 latency |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Current hybrid (default) | 1:1 | lexical | 0.216 | 0.751 | 0.654 | 0.655 | 0.346 | 1.000 | 26.22 ms | 52.37 ms |
+| Tuned fusion only | 8:1 | lexical | 0.254 | 0.814 | 0.705 | 0.701 | 0.407 | 0.998 | 27.43 ms | 45.71 ms |
+| **Best config** | **8:1** | **cross-encoder** | **0.273** | **0.806** | **0.755** | **0.781** | **0.452** | **0.992** | **957.92 ms** | **1,500.88 ms** |
+
+- **Best vs current hybrid:** precision@8 **+0.057 (+26.3%)**, recall@8 **+0.055 (+7.3%)**,
+  nDCG@8 **+0.101 (+15.4%)**, MRR **+0.126 (+19.2%)**, citation accuracy **+0.105 (+30.3%)**;
+  context precision/recall 0.420/0.784 vs 0.330/0.722. Latency rises from 26.22 ms to
+  957.92 ms p50 (**36.5x**) and 52.37 ms to 1,500.88 ms p95 (**28.7x**). The cross-encoder
+  stage alone has p95 1,309.18 ms; the 500-question run took 516.8 s vs 15.1 s.
+- **Best config details:** `RERANK_PROVIDER=cross-encoder`,
+  `RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2`, `RERANK_DEVICE=mps`, batch size 32,
+  `HYBRID_SEMANTIC_WEIGHT=8.0`, `HYBRID_KEYWORD_WEIGHT=1.0`. Latency is end-to-end
+  `SearchService.answer()` excluding model load and two warm-up calls; only MPS was measured
+  for the full cross-encoder run.
+- **Fusion tuning alone:** 8:1 with the lexical reranker raises precision@8 by 17.5%,
+  recall@8 by 8.3%, nDCG@8 by 7.7% and citation accuracy by 17.5% at essentially unchanged
+  latency (p50 27.43 ms, p95 45.71 ms).
+- **Tradeoffs:** the cross-encoder has slightly lower recall@8 than 8:1 with the lexical
+  reranker (0.806 vs 0.814) and lowers citation validity from 1.000 to 0.992 (496/500 valid
+  answers); it refuses 2 of 30 no-ground-truth questions vs 0 for the current hybrid. Defaults
+  remain `1.0`/`1.0` and `auto` reranking for compatibility; the tuned settings are opt-in.
+- **Baseline note:** the 2026-12-29 MiniLM hybrid run measured 0.216/0.754/0.346 with p50
+  29.45 ms. The same-session 1:1 rerun above (0.216/0.751/0.346) is used for all deltas, so
+  small differences from the earlier run are run-to-run variation.
+- **Not measured:** OpenRouter-backed embeddings/rerank, LLM-judge factuality and correctness
+  (`correctness = null`; `factuality` is the labelled lexical proxy only), or cloud/EKS latency.
+
+Reproduce (ingest the same corpus with MiniLM and `--recreate` first; install the local
+backend once with `uv sync --extra local`; omit `HF_HUB_OFFLINE=1` for the first download if
+the model is not cached yet):
+
+```bash
+export HF_HUB_OFFLINE=1 OPENROUTER_API_KEY= \
+  EMBEDDING_PROVIDER=sentence-transformers \
+  EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2 \
+  EMBEDDING_DEVICE=cpu GENERATION_PROVIDER=extractive \
+  RERANK_PROVIDER=lexical QDRANT_URL=http://127.0.0.1:6333
+
+# Weight sweep: repeat with --semantic-weight 1.5 2 3 5 6 7 8 10 12 20
+uv run entsearch eval --questions data/questions.jsonl --modes hybrid --top-k 8 --warmup 2 \
+  --semantic-weight 8.0 --keyword-weight 1.0
+
+# Best config: 8:1 fusion + local cross-encoder on MPS
+RERANK_PROVIDER=cross-encoder \
+RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2 RERANK_DEVICE=mps \
+uv run entsearch eval --questions data/questions.jsonl --modes hybrid --top-k 8 --warmup 2 \
+  --semantic-weight 8.0 --keyword-weight 1.0
+```
+
+Raw reports are the gitignored `results/eval-20261230-105004.json` (current hybrid),
+`results/eval-20261230-105027.json` (8:1 lexical) and `results/eval-20261230-104930.json`
+(8:1 cross-encoder); the remaining sweep reports are named in the table.
+
+### Earlier embedder comparison (2026-12-29)
 
 These are real local measurements, not targets. **Shared configuration:** EnterpriseRAG-Bench
 v1.0.0 `questions.jsonl` — all **500 questions** (470 with gold documents, 30 without);
@@ -415,7 +520,8 @@ uv run pytest
 The suite is fully offline:
 
 - `tests/test_openrouter.py` — OpenRouter client request shapes, headers, retries, errors,
-  embed/rerank ordering and provider resolution using `httpx.MockTransport`.
+  embed/rerank ordering, local sentence-transformers/cross-encoder adapters and provider
+  resolution using `httpx.MockTransport`.
 - `tests/test_llm_paths.py` — strict citation retry, refusal, usage accumulation and
   OpenRouter reranker ordering with fake clients.
 - `tests/test_ui.py` — pure HTML/formatting/auth helpers plus headless Streamlit
@@ -432,9 +538,10 @@ The suite is fully offline:
   signed webhooks for all four providers, delivery dedupe, ACL revocation/backfill, and
   admin connector endpoints.
 - `tests/test_smoke.py`, `tests/test_access_control.py`, `tests/test_chunking.py`,
-  `tests/test_store.py`, `tests/test_eval.py` — pipeline, ACL, chunking, store and eval.
+  `tests/test_citations.py`, `tests/test_metrics.py` — pipeline, ACL, chunking, citation and
+  metric tests.
 
-Current result: **137 passed**, `ruff` clean; `terraform validate` and
+Current result: **142 passed**, `ruff` clean; `terraform validate` and
 `helm lint` / `kubeconform` clean.
 
 ## Project structure
@@ -447,7 +554,7 @@ src/entsearch/
   openrouter.py               Single httpx client for chat/embeddings/rerank
   config.py                   Settings + provider resolution (auto/openrouter/offline)
   embeddings.py               OpenRouterEmbedder, SentenceTransformersEmbedder, HashingEmbedder
-  rerank.py                   OpenRouterReranker, LexicalReranker
+  rerank.py                   OpenRouterReranker, CrossEncoderReranker, LexicalReranker
   answer.py                   OpenRouterAnswerGenerator, ExtractiveAnswerGenerator
   service.py                  Shared search/ingest/answer service
   api.py                      FastAPI JSON service
@@ -468,7 +575,7 @@ docs/ingestion-queue.md       PostgreSQL/Celery operations and job lifecycle
 docs/connectors.md            OAuth, webhook and ACL setup for all four connectors
 docs/eks-deployment.md        EKS Terraform, Helm, Qdrant StatefulSet and CI/CD operations
 .streamlit/config.toml        Light Apple-style theme and server defaults
-tests/                        Offline pytest suite (137 tests)
+tests/                        Offline pytest suite (142 tests)
 Dockerfile, docker-compose.yml, requirements.txt
 .github/workflows/            ci.yml, terraform-plan.yml, deploy-staging.yml
 infra/terraform/              EKS, RDS, ElastiCache, EFS, ECR, IRSA, add-ons

@@ -1,9 +1,10 @@
 """Settings for the enterprise search service. All values come from env or .env.
 
-OpenRouter is the only model provider. Embeddings, reranking and answer
+OpenRouter is the only hosted model provider. Embeddings, reranking and answer
 generation each resolve to OpenRouter when a key is configured, and to a small
 deterministic offline fallback otherwise so the pipeline and tests still run
-without network access.
+without network access. Embeddings and reranking can optionally run locally with
+`sentence-transformers`.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LLM_PROVIDERS: tuple[str, ...] = ("openrouter", "openai", "google", "anthropic", "custom")
@@ -39,7 +41,7 @@ OFFLINE_PROVIDERS: dict[str, str] = {
 
 PROVIDER_CHOICES: dict[str, set[str]] = {
     "embedding": {"auto", "openrouter", "hashing", "sentence-transformers"},
-    "rerank": {"auto", "openrouter", "lexical"},
+    "rerank": {"auto", "openrouter", "lexical", "cross-encoder"},
     "generation": {"auto", "openrouter", "extractive"},
 }
 
@@ -93,11 +95,16 @@ class Settings(BaseSettings):
     retrieval_mode: str = "hybrid"  # keyword | semantic | hybrid
     top_k: int = 8
     candidate_k: int = 50
+    # Weighted RRF branch weights for hybrid retrieval (equal weights = Qdrant default).
+    hybrid_semantic_weight: float = Field(default=1.0, gt=0)
+    hybrid_keyword_weight: float = Field(default=1.0, gt=0)
     upsert_batch_size: int = 128
 
     # Reranking
-    rerank_provider: str = "auto"  # auto | openrouter | lexical
+    rerank_provider: str = "auto"  # auto | openrouter | lexical | cross-encoder
     rerank_model: str = "cohere/rerank-4-pro"
+    # Optional device for RERANK_PROVIDER=cross-encoder (cpu, mps, cuda, ...).
+    rerank_device: str = ""
     rerank_candidates: int = 50
 
     # Chunking

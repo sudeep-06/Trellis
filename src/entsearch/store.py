@@ -175,8 +175,11 @@ class ChunkStore:
         limit: int,
         source_types: list[str] | None = None,
         groups: list[str] | None = None,
+        *,
+        semantic_weight: float = 1.0,
+        keyword_weight: float = 1.0,
     ) -> list[RetrievedChunk]:
-        """Both branches in one round trip; Qdrant fuses them with reciprocal rank fusion."""
+        """Both branches in one round trip; Qdrant fuses them with weighted RRF."""
         query_filter = self._filter(source_types, groups)
         fused = self.client.query_points(
             self.collection,
@@ -184,7 +187,9 @@ class ChunkStore:
                 models.Prefetch(query=dense, using=DENSE, limit=limit, filter=query_filter),
                 models.Prefetch(query=sparse, using=SPARSE, limit=limit, filter=query_filter),
             ],
-            query=models.FusionQuery(fusion=models.Fusion.RRF),
+            query=models.RrfQuery(
+                rrf=models.Rrf(weights=[semantic_weight, keyword_weight])
+            ),
             limit=limit,
             with_payload=True,
             query_filter=query_filter,

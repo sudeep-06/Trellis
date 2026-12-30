@@ -20,12 +20,19 @@ from entsearch.embeddings import (
     SentenceTransformersEmbedder,
     get_embedder,
 )
+from entsearch.models import RetrievedChunk
 from entsearch.openrouter import (
     OpenRouterClient,
     OpenRouterError,
     client_from_settings,
 )
-from entsearch.rerank import LexicalReranker, OpenRouterReranker, get_reranker
+from entsearch.rerank import (
+    CrossEncoderReranker,
+    LexicalReranker,
+    OpenRouterReranker,
+    get_reranker,
+)
+from entsearch.retrieve import Retriever
 
 
 def make_client(handler, **kwargs) -> OpenRouterClient:
@@ -423,4 +430,128 @@ def test_sentence_transformers_missing_extra_raises_actionable_error(monkeypatch
     monkeypatch.setitem(sys.modules, "sentence_transformers", None)
     with pytest.raises(RuntimeError, match="uv sync --extra local"):
         embeddings_mod._sentence_transformer_class()
+
+
+def test_cross_encoder_reranker_orders_by_local_score(monkeypatch) -> None:
+    import entsearch.rerank as rerank_mod
+
+    created: dict[str, object] = {}
+
+    class FakeCrossEncoder:
+        def __init__(self, model: str, device: str | None = None) -> None:
+            created["model"] = model
+            created["device"] = device
+
+        def predict(self, pairs, **kwargs):
+            created["pairs"] = pairs
+            created["kwargs"] = kwargs
+            return [0.1, 0.9, 0.5]
+
+    monkeypatch.setattr(rerank_mod, "_cross_encoder_class", lambda: FakeCrossEncoder)
+    reranker = CrossEncoderReranker(
+        "cross-encoder/ms-marco-MiniLM-L-6-v2", device="cpu", batch_size=8
+    )
+    chunks = [
+        RetrievedChunk(chunk_id=f"c{i}", doc_id=f"d{i}", text=f"text {i}", title="", source_type="")
+        for i in range(3)
+    ]
+
+    ranked = reranker.rerank("query", chunks, top_n=2)
+
+    assert reranker.name == "cross-encoder:ms-marco-MiniLM-L-6-v2"
+    assert [chunk.chunk_id for chunk in ranked] == ["c1", "c2"]
+    assert ranked[0].score == 0.9
+    assert ranked[0].rerank_score == 0.9
+    assert created["model"] == "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    assert created["device"] == "cpu"
+    assert created["pairs"] == [["query", "text 0"], ["query", "text 1"], ["query", "text 2"]]
+    assert created["kwargs"] == {
+        "batch_size": 8,
+        "show_progress_bar": False,
+        "convert_to_numpy": True,
+    }
+
+
+def test_get_reranker_builds_cross_encoder_reranker(monkeypatch) -> None:
+    import entsearch.rerank as rerank_mod
+
+    created: dict[str, object] = {}
+
+    class FakeCrossEncoder:
+        def __init__(self, model: str, device: str | None = None) -> None:
+            created["model"] = model
+            created["device"] = device
+
+        def predict(self, pairs, **kwargs):
+            return [1.0 for _ in pairs]
+
+    monkeypatch.setattr(rerank_mod, "_cross_encoder_class", lambda: FakeCrossEncoder)
+    settings = Settings(
+        _env_file=None,
+        rerank_provider="cross-encoder",
+        rerank_model="cross-encoder/ms-marco-MiniLM-L-6-v2",
+        rerank_device="mps",
+    )
+
+    reranker = get_reranker(settings)
+
+    assert isinstance(reranker, CrossEncoderReranker)
+    assert reranker.name == "cross-encoder:ms-marco-MiniLM-L-6-v2"
+    assert created == {
+        "model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        "device": "mps",
+    }
+
+
+def test_cross_encoder_missing_extra_raises_actionable_error(monkeypatch) -> None:
+    import entsearch.rerank as rerank_mod
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+    with pytest.raises(RuntimeError, match="uv sync --extra local"):
+        rerank_mod._cross_encoder_class()
+
+
+def test_retriever_passes_hybrid_fusion_weights_to_store() -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeStore:
+        def search_hybrid(
+            self,
+            dense,
+            sparse,
+            limit,
+            source_types=None,
+            groups=None,
+            *,
+            semantic_weight=1.0,
+            keyword_weight=1.0,
+        ):
+            calls.append(
+                {
+                    "limit": limit,
+                    "semantic_weight": semantic_weight,
+                    "keyword_weight": keyword_weight,
+                }
+            )
+            return []
+
+    settings = Settings(
+        _env_file=None,
+        hybrid_semantic_weight=2.0,
+        hybrid_keyword_weight=0.5,
+    )
+    retriever = Retriever(FakeStore(), HashingEmbedder(), LexicalReranker(), settings)  # type: ignore[arg-type]
+
+    retriever.search("rollback", mode="hybrid", top_k=8, candidate_k=50)
+
+    assert calls == [{"limit": 50, "semantic_weight": 2.0, "keyword_weight": 0.5}]
+
+
+def test_hybrid_weights_must_be_positive() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, hybrid_semantic_weight=0)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, hybrid_keyword_weight=-1)
 

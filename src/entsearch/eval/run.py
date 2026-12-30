@@ -157,6 +157,11 @@ def evaluate(
             "embedder": service.embedder.name,
             "reranker": service.reranker.name,
             "generator": service.generator.name,
+            "fusion": {
+                "strategy": "rrf",
+                "semantic_weight": settings.hybrid_semantic_weight,
+                "keyword_weight": settings.hybrid_keyword_weight,
+            },
             "chunking": {
                 "strategy": settings.chunk_strategy,
                 "size": settings.chunk_size,
