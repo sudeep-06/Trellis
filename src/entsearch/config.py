@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     chunk_size: int = 1200
     chunk_overlap: int = 150
     upload_dir: str = "data/uploads"
-    sample_corpus_path: str = "data/sample_docs.jsonl"
+    sample_corpus_path: str = "data/demo_docs.jsonl"
 
     # Generation
     generation_provider: str = "auto"  # auto | openrouter | extractive

@@ -2,9 +2,13 @@
   "default_groups": ["group:all"],
   "source_type_groups": {
     "github": ["group:engineering"],
+    "jira": ["group:engineering"],
     "linear": ["group:engineering"],
-    "jira": ["group:engineering", "group:support"],
     "hubspot": ["group:sales"],
+    "gmail": ["group:sales"],
+    "confluence": ["group:all"],
+    "google_drive": ["group:all"],
+    "slack": ["group:all"],
     "fireflies": ["group:all"]
   },
   "demo_personas": [

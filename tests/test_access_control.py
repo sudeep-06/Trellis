@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from entsearch import ui
 from entsearch.access import (
     ADMIN,
     ALL_GROUPS,
@@ -28,6 +30,61 @@ PUBLIC_DOC = "dsid_" + "p" * 32
 LEGAL_DOC = "dsid_" + "l" * 32
 OPEN_GITHUB_DOC = "dsid_" + "o" * 32
 ROOT = Path(__file__).resolve().parents[1]
+
+DEMO_SOURCE_COUNTS = {
+    "confluence": 75,
+    "github": 50,
+    "jira": 50,
+    "hubspot": 30,
+    "google_drive": 25,
+    "linear": 25,
+    "fireflies": 20,
+    "gmail": 13,
+    "slack": 12,
+}
+DEMO_SOURCE_GROUPS = {
+    "github": ["group:engineering"],
+    "jira": ["group:engineering"],
+    "linear": ["group:engineering"],
+    "hubspot": ["group:sales"],
+    "gmail": ["group:sales"],
+    "confluence": ["group:all"],
+    "google_drive": ["group:all"],
+    "slack": ["group:all"],
+    "fireflies": ["group:all"],
+}
+DEMO_QUESTION_CASES = [
+    (
+        "Alice",
+        "How is the baseline token cost computed for the per-span cost delta metric in the new tracing observability change?",
+        "dsid_47fa00c889fb4446b0481efea384a7ce",
+    ),
+    (
+        "Alice",
+        "What default lookahead window did the new predictive headroom autoscaling design choose for forecasting future load on dedicated capacity?",
+        "dsid_d921e1d4282b45a7b4990e2366bedc05",
+    ),
+    (
+        "Bob",
+        "For the NorthPoint Signalworks dedicated pilot, what p95 latency target did they set for short chat interactions?",
+        "dsid_4b0f5e573e5e4ce8bbbcf370c3ea7eaa",
+    ),
+    (
+        "Bob",
+        "What support response time commitments did Acme approve for being shown in their AWS and Azure marketplace listing for incident priority levels?",
+        "dsid_94f011e1d2d04c89a4edc1d68ed9d855",
+    ),
+    (
+        "Alice",
+        "How long is the validity period for the telemetry driven runbook author certification from the operator training bootcamp?",
+        "dsid_46a4cb87db414e769f2df86f01626948",
+    ),
+    (
+        "Bob",
+        "In the internal shiproom runner notes, what is the target time-to-recover threshold for a verified rollback in staging?",
+        "dsid_5fc2dba9f6ac4af2b49b4f546a4298d0",
+    ),
+]
 
 CORPUS = [
     {
@@ -253,7 +310,7 @@ def test_answer_cites_only_documents_the_caller_may_see(tmp_path: Path) -> None:
     service.close()
 
 
-def test_same_sample_question_returns_different_sources_per_persona(tmp_path: Path) -> None:
+def test_demo_corpus_maps_sources_counts_and_persona_visibility(tmp_path: Path) -> None:
     settings = Settings(
         _env_file=None,
         openrouter_api_key="",
@@ -265,56 +322,74 @@ def test_same_sample_question_returns_different_sources_per_persona(tmp_path: Pa
         generation_provider="extractive",
         access_policy_path=str(ROOT / "config" / "access_policy.json"),
     )
-    sample_path = ROOT / "data" / "sample_docs.jsonl"
+    demo_path = ROOT / "data" / "demo_docs.jsonl"
     summary = ingest(
-        [sample_path], settings, recreate=True, spool_path=tmp_path / "spool.jsonl"
+        [demo_path], settings, recreate=True, spool_path=tmp_path / "spool.jsonl"
     )
-    assert summary["documents"] == 12
+    assert summary["documents"] == 300
+
+    rows = [
+        json.loads(line)
+        for line in demo_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(rows) == 300
+    assert len({row["doc_id"] for row in rows}) == 300
+    assert dict(Counter(row["source_type"] for row in rows)) == DEMO_SOURCE_COUNTS
+    for row in rows:
+        assert row["content"].strip()
+        assert row["allowed_groups"] == DEMO_SOURCE_GROUPS[row["source_type"]]
+    restricted = sum(
+        count
+        for source, count in DEMO_SOURCE_COUNTS.items()
+        if DEMO_SOURCE_GROUPS[source] != [ALL_GROUPS]
+    )
+    assert restricted == 168
+    assert summary["restricted_documents"] == restricted
 
     policy = AccessPolicy.load(settings.access_policy_path)
+    assert {
+        source: list(groups) for source, groups in policy.source_type_groups.items()
+    } == DEMO_SOURCE_GROUPS
+
+    by_id = {row["doc_id"]: row for row in rows}
+    assert all(gold_id in by_id for _, _, gold_id in DEMO_QUESTION_CASES)
+    assert len(ui.SUGGESTED_QUESTIONS) == 6
+    assert set(ui.SUGGESTED_QUESTIONS) == {
+        question for _, question, _ in DEMO_QUESTION_CASES
+    }
+
     alice = policy.persona("Alice").principal()
     bob = policy.persona("Bob").principal()
     admin = policy.persona("Admin").principal()
-    sample = [
-        json.loads(line)
-        for line in sample_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    engineering_id = next(
-        doc["doc_id"]
-        for doc in sample
-        if doc["source_type"] == "github" and "multipart" in doc["title"].lower()
-    )
-    sales_id = next(doc["doc_id"] for doc in sample if doc["source_type"] == "hubspot")
-
     service = SearchService(settings)
-    engineering_question = "What is the default per-file upload size limit?"
-    alice_hits, _ = service.search(
-        engineering_question, mode="hybrid", principal=alice, rerank=False
-    )
-    bob_hits, _ = service.search(
-        engineering_question, mode="hybrid", principal=bob, rerank=False
-    )
-    admin_hits, _ = service.search(
-        engineering_question, mode="hybrid", principal=admin, rerank=False
-    )
-    assert engineering_id in doc_ids(alice_hits)
-    assert engineering_id not in doc_ids(bob_hits)
-    assert engineering_id in doc_ids(admin_hits)
+    for persona_name, question, gold_id in DEMO_QUESTION_CASES:
+        answer = service.answer(question, principal=policy.persona(persona_name).principal())
+        assert gold_id in {citation.doc_id for citation in answer.citations}
+        assert not answer.refused
 
-    sales_question = "Acme Corp renewal discount approval"
-    alice_sales, _ = service.search(
-        sales_question, mode="hybrid", principal=alice, rerank=False
-    )
-    bob_sales, _ = service.search(sales_question, mode="hybrid", principal=bob, rerank=False)
-    assert sales_id not in doc_ids(alice_sales)
-    assert sales_id in doc_ids(bob_sales)
+    for _, question, gold_id in DEMO_QUESTION_CASES:
+        groups = set(DEMO_SOURCE_GROUPS[by_id[gold_id]["source_type"]])
+        for principal in (alice, bob, admin):
+            allowed = (
+                principal.sees_everything
+                or ALL_GROUPS in groups
+                or bool(principal.groups & groups)
+            )
+            hits, _ = service.search(
+                question, mode="hybrid", principal=principal, rerank=False
+            )
+            assert (gold_id in doc_ids(hits)) is allowed
 
-    alice_answer = service.answer(engineering_question, principal=alice)
-    bob_answer = service.answer(engineering_question, principal=bob)
-    assert engineering_id in {citation.doc_id for citation in alice_answer.citations}
-    assert engineering_id not in {citation.doc_id for citation in bob_answer.citations}
-    assert bob_answer.refused
+    engineering_question, engineering_id = (
+        DEMO_QUESTION_CASES[0][1],
+        DEMO_QUESTION_CASES[0][2],
+    )
+    sales_question, sales_id = DEMO_QUESTION_CASES[2][1], DEMO_QUESTION_CASES[2][2]
+    bob_engineering = service.answer(engineering_question, principal=bob)
+    alice_sales = service.answer(sales_question, principal=alice)
+    assert engineering_id not in {citation.doc_id for citation in bob_engineering.citations}
+    assert sales_id not in {citation.doc_id for citation in alice_sales.citations}
     service.close()
 
 

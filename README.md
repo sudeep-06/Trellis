@@ -30,8 +30,8 @@ Live OpenRouter inference is the remaining step and needs an API key.**
 | Standalone landing page | **Complete** | `landing/index.html` — static Trellis landing page with the same design system, an interactive **How it works** flow toggle, answer preview and workspace CTA (`?app=` override for deployment URLs). |
 | API and CLI | **Complete** | FastAPI service is JSON-only (`/health`, `/search`, `/answer`, `/documents/{doc_id}`, `/`); CLI gained `entsearch ui`; text/Markdown/JSONL uploads are supported. |
 | Access control | **Complete** | Retrieval-time ACL filter + post-retrieval check, fail-closed by default, token gate in the UI/API. |
-| Sample workspace | **Complete** | `data/sample_docs.jsonl`: 12 documents across GitHub, Confluence, Slack, Jira, Linear, Gmail, HubSpot and Fireflies. |
-| Tests and lint | **Complete** | `uv run pytest` → **142 passed** offline; `uv run ruff check src tests scripts streamlit_app.py` → clean. |
+| Sample workspace | **Complete** | `data/demo_docs.jsonl`: 300 documents across 9 EnterpriseRAG-Bench sources — Confluence, GitHub, Jira, HubSpot, Google Drive, Linear, Fireflies, Gmail and Slack. |
+| Tests and lint | **Complete** | `uv run pytest` → **146 passed** offline; `uv run ruff check src tests scripts streamlit_app.py` → clean. |
 | Live OpenRouter calls | **Pending API key** | No `OPENROUTER_API_KEY` was available in the build environment. Keyless requests were checked live (401 handling verified); request/response shapes are covered with `httpx.MockTransport`. |
 
 ### What changed in this phase
@@ -146,7 +146,7 @@ The workspace has three segmented tabs:
 - **Search** — inspect the raw ranked chunks (title, source, score, text) that the answer
   engine reads, with expandable full chunks.
 - **Library** — index summary, upload Markdown / text / JSONL files, and load or reset the
-  bundled 12-document sample workspace.
+  bundled 300-document sample workspace (9 sources).
 
 The sidebar holds workspace status (provider mode, chunk count, active embedder, reranker,
 answer model, collection), retrieval mode (Hybrid / Semantic / Keyword), reranking toggle,
@@ -165,7 +165,7 @@ uv sync
 cp .env.example .env          # add OPENROUTER_API_KEY, review access settings
 
 # optional: create a local index from the bundled sample corpus
-uv run entsearch ingest --path data/sample_docs.jsonl --recreate
+uv run entsearch ingest --path data/demo_docs.jsonl --recreate
 
 uv run entsearch ui           # Trellis (Streamlit) at http://localhost:8501
 ```
@@ -239,7 +239,7 @@ list. The important ones:
 | `RETRIEVAL_MODE`, `TOP_K`, `CANDIDATE_K` | `hybrid`, `8`, `50` | Retrieval |
 | `HYBRID_SEMANTIC_WEIGHT`, `HYBRID_KEYWORD_WEIGHT` | `8.0`, `1.0` | Weighted RRF branch weights for hybrid retrieval (8:1 tuned default; `1.0`/`1.0` = Qdrant equal weights) |
 | `CHUNK_STRATEGY`, `CHUNK_SIZE`, `CHUNK_OVERLAP` | `record`, `1200`, `150` | Chunking |
-| `UPLOAD_DIR`, `SAMPLE_CORPUS_PATH` | `data/uploads`, `data/sample_docs.jsonl` | UI uploads and sample workspace |
+| `UPLOAD_DIR`, `SAMPLE_CORPUS_PATH` | `data/uploads`, `data/demo_docs.jsonl` | UI uploads and sample workspace (set `data/sample_docs.jsonl` for the smaller 12-document fixture) |
 | `AUTH_MODE` | `tokens` | `tokens` (static dev tokens) \| `oidc` (Keycloak JWTs + SSO, fail closed) |
 | `ACCESS_TOKENS`, `ALLOW_ANONYMOUS` | empty, `false` | Static token auth (only in `tokens` mode; ignored in `oidc` mode) |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE` | empty, `trellis` | Keycloak realm issuer URL and API token audience |
@@ -270,7 +270,7 @@ default remains `false`.
 
 ```bash
 uv run entsearch ui                                    # Trellis Streamlit workspace
-uv run entsearch ingest --path data/sample_docs.jsonl --recreate
+uv run entsearch ingest --path data/demo_docs.jsonl --recreate
 uv run entsearch search "rollback perf-canary" --mode hybrid
 uv run entsearch ask "How do I roll back perf-canary?" --json
 uv run entsearch health
@@ -544,7 +544,7 @@ The suite is fully offline:
   `tests/test_citations.py`, `tests/test_metrics.py` — pipeline, ACL, chunking, citation and
   metric tests.
 
-Current result: **142 passed**, `ruff` clean; `terraform validate` and
+Current result: **146 passed**, `ruff` clean; `terraform validate` and
 `helm lint` / `kubeconform` clean.
 
 ## Project structure
@@ -572,13 +572,14 @@ src/entsearch/
   migrations/                 001 jobs/storage, 002 connector installations & dedupe
   connectors/                 Slack, GitHub, Confluence, Drive + OAuth, AES-GCM, service
 config/access_policy.json     Source type → group mapping
-data/sample_docs.jsonl        Bundled 12-document sample workspace
+data/demo_docs.jsonl          Bundled 300-document demo workspace (9 sources)
+data/sample_docs.jsonl        Smaller 12-document sample workspace
 docs/keycloak.md              Keycloak realm, client, mapper and SAML broker setup
 docs/ingestion-queue.md       PostgreSQL/Celery operations and job lifecycle
 docs/connectors.md            OAuth, webhook and ACL setup for all four connectors
 docs/eks-deployment.md        EKS Terraform, Helm, Qdrant StatefulSet and CI/CD operations
 .streamlit/config.toml        Light Apple-style theme and server defaults
-tests/                        Offline pytest suite (142 tests)
+tests/                        Offline pytest suite (146 tests)
 Dockerfile, docker-compose.yml, requirements.txt
 .github/workflows/            ci.yml, terraform-plan.yml, deploy-staging.yml
 infra/terraform/              EKS, RDS, ElastiCache, EFS, ECR, IRSA, add-ons

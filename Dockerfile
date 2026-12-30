@@ -19,6 +19,7 @@ COPY streamlit_app.py ./
 COPY .streamlit ./.streamlit
 COPY config ./config
 COPY data/sample_docs.jsonl ./data/sample_docs.jsonl
+COPY data/demo_docs.jsonl ./data/demo_docs.jsonl
 COPY scripts ./scripts
 
 RUN useradd --create-home --uid 1000 app \

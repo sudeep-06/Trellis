@@ -29,10 +29,12 @@ from .openrouter import OpenRouterError
 from .service import SearchService
 
 SUGGESTED_QUESTIONS = [
-    "What is the default per-file upload size limit?",
-    "How do I roll back the perf-canary deploy?",
-    "What caused the misrouted shard traffic?",
-    "How many vacation days do new employees get?",
+    "How is the baseline token cost computed for the per-span cost delta metric in the new tracing observability change?",
+    "What default lookahead window did the new predictive headroom autoscaling design choose for forecasting future load on dedicated capacity?",
+    "For the NorthPoint Signalworks dedicated pilot, what p95 latency target did they set for short chat interactions?",
+    "What support response time commitments did Acme approve for being shown in their AWS and Azure marketplace listing for incident priority levels?",
+    "How long is the validity period for the telemetry driven runbook author certification from the operator training bootcamp?",
+    "In the internal shiproom runner notes, what is the target time-to-recover threshold for a verified rollback in staging?",
 ]
 
 CITE_RE = re.compile(r"\[(\d{1,2})\]")
@@ -1219,9 +1221,9 @@ def _empty_state(key: str, settings: Settings, service: SearchService) -> None:
     with st.container(key=key):
         st.markdown(
             '<div class="empty-title">Your workspace is empty</div>'
-            '<p class="empty-text">Load the sample workspace &mdash; GitHub, Confluence, '
-            "Slack, Jira and Gmail documents &mdash; or add your own files in the Library "
-            "tab.</p>",
+            '<p class="empty-text">Load the sample workspace &mdash; 300 documents across '
+            "GitHub, Jira, Linear, HubSpot, Gmail, Confluence, Google Drive, Slack and "
+            "Fireflies &mdash; or add your own files in the Library tab.</p>",
             unsafe_allow_html=True,
         )
         if st.button("Load sample workspace", type="primary", key=f"{key}_seed"):
@@ -1475,8 +1477,9 @@ def _library_tab(service: SearchService, settings: Settings) -> None:
 
     st.markdown(
         '<div class="section-title">Sample workspace</div>'
-        '<p class="section-sub">Reset the index to the bundled sample corpus: 12 documents '
-        "across GitHub, Confluence, Slack, Jira, Linear and Gmail.</p>",
+        '<p class="section-sub">Reset the index to the bundled sample corpus: 300 documents '
+        "across GitHub, Jira, Linear, HubSpot, Gmail, Confluence, Google Drive, Slack and "
+        "Fireflies.</p>",
         unsafe_allow_html=True,
     )
     with st.container(key="lib_sample"):

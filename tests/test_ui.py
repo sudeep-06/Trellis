@@ -27,7 +27,7 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         "access_tokens": "",
         "allow_anonymous": True,
         "upload_dir": str(tmp_path / "uploads"),
-        "sample_corpus_path": str(ROOT / "data" / "sample_docs.jsonl"),
+        "sample_corpus_path": str(ROOT / "data" / "demo_docs.jsonl"),
         "access_policy_path": str(ROOT / "config" / "access_policy.json"),
     }
     defaults.update(overrides)
@@ -300,17 +300,21 @@ def test_app_sample_workspace_then_answer(tmp_path: Path, monkeypatch) -> None:
     assert not at.exception
     page = _markdown(at)
     assert "Your workspace is empty" not in page
-    assert "12 documents" in page
-
-    at.text_input(key="question_input").set_value(
-        "What is the default per-file upload size limit?"
+    assert "300 documents" in page
+    assert (
+        "300 documents across GitHub, Jira, Linear, HubSpot, Gmail, Confluence, "
+        "Google Drive, Slack and Fireflies" in page
     )
+    assert len([button for button in at.button if button.key.startswith("sugg_")]) == 6
+
+    at.text_input(key="question_input").set_value(ui.SUGGESTED_QUESTIONS[0])
     ask = next(button for button in at.button if button.label == "Ask")
     ask.click().run()
     assert not at.exception
     page = _markdown(at)
-    assert "answer-card" in page
-    assert "10 MiB" in page
+    assert '<section class="answer-card">' in page
+    assert "sampled context anchors" in page
+    assert "consolidate-sampled-context-anchors-and-cost-delta-annotations" in page
     assert "source-card" in page
     assert "Citations verified" in page
 
@@ -332,7 +336,8 @@ def test_persona_switch_filters_sources_for_same_question(tmp_path: Path, monkey
     seed = next(button for button in at.button if button.label == "Load sample workspace")
     seed.click().run()
     assert not at.exception
-    question = "What is the default per-file upload size limit?"
+    question = ui.SUGGESTED_QUESTIONS[0]
+    gold_title = "consolidate-sampled-context-anchors-and-cost-delta-annotations"
 
     at.selectbox(key="persona_select").set_value("Alice (engineering)").run()
     assert not at.exception
@@ -342,8 +347,9 @@ def test_persona_switch_filters_sources_for_same_question(tmp_path: Path, monkey
     ask.click().run()
     assert not at.exception
     page = _markdown(at)
-    assert "10 MiB" in page
-    assert "Add multipart upload support" in page
+    assert '<section class="answer-card">' in page
+    assert gold_title in page
+    assert '<span class="tag">github</span>' in page
     assert "Citations verified" in page
 
     at.selectbox(key="persona_select").set_value("Bob (sales)").run()
@@ -355,8 +361,10 @@ def test_persona_switch_filters_sources_for_same_question(tmp_path: Path, monkey
     ask.click().run()
     assert not at.exception
     page = _markdown(at)
-    assert "Add multipart upload support" not in page
-    assert "Not in documents" in page
+    assert gold_title not in page
+    assert '<span class="tag">github</span>' not in page
+    assert '<section class="answer-card">' in page
+    assert "Citations verified" in page
 
     at.selectbox(key="persona_select").set_value("Admin").run()
     assert not at.exception
@@ -366,7 +374,8 @@ def test_persona_switch_filters_sources_for_same_question(tmp_path: Path, monkey
     ask.click().run()
     assert not at.exception
     page = _markdown(at)
-    assert "Add multipart upload support" in page
+    assert gold_title in page
+    assert '<span class="tag">github</span>' in page
     assert "Citations verified" in page
 
 
@@ -395,7 +404,11 @@ def test_app_private_workspace_accepts_token(tmp_path: Path, monkeypatch) -> Non
 
 
 def test_app_shows_friendly_error_when_openrouter_fails(tmp_path: Path, monkeypatch) -> None:
-    settings = make_settings(tmp_path, allow_anonymous=True)
+    settings = make_settings(
+        tmp_path,
+        allow_anonymous=True,
+        sample_corpus_path=str(ROOT / "data" / "sample_docs.jsonl"),
+    )
     monkeypatch.setattr("entsearch.ui.get_settings", lambda: settings)
     ui._load_service.clear()
     at = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=120)
