@@ -6,5 +6,10 @@
     "jira": ["group:engineering", "group:support"],
     "hubspot": ["group:sales"],
     "fireflies": ["group:all"]
-  }
+  },
+  "demo_personas": [
+    {"name": "Alice", "role": "engineering", "groups": ["group:engineering"]},
+    {"name": "Bob", "role": "sales", "groups": ["group:sales"]},
+    {"name": "Admin", "groups": ["group:all"]}
+  ]
 }

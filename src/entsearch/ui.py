@@ -19,7 +19,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from .access import ADMIN, Principal, parse_access_tokens
+from .access import ADMIN, AccessPolicy, DemoPersona, Principal, parse_access_tokens
 from .config import Settings, get_settings
 from .jobs import get_job_manager
 from .loaders import TEXT_SUFFIXES
@@ -396,6 +396,19 @@ _OIDC_SESSION_KEY = "trellis_oidc_principal"
 _OIDC_EXPIRY_KEY = "trellis_oidc_expires_at"
 _OIDC_REQUEST_KEY = "trellis_oidc_request"
 _OIDC_CALLBACK_KEYS = ("code", "state", "error", "error_description", "session_state", "iss")
+_DEMO_PERSONA_SESSION_KEY = "trellis_active_persona"
+
+
+def _demo_mode(settings: Settings) -> bool:
+    """Anonymous token-less workspace: the only mode where persona switching is allowed."""
+    try:
+        return (
+            settings.active_auth_mode == "tokens"
+            and settings.allow_anonymous
+            and not settings.access_tokens.strip()
+        )
+    except ValueError:
+        return False
 
 
 def resolve_principal(
@@ -594,6 +607,12 @@ button, input, textarea, select { font-family: inherit; }
   color: var(--ink); font-weight: 500; text-align: right; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; max-width: 170px;
 }
+.side-persona {
+  display: inline-flex; align-items: center; gap: 0.35rem; margin-top: 0.45rem;
+  padding: 0.26rem 0.68rem; border-radius: 999px; font-size: 0.76rem;
+  color: var(--muted); background: rgba(0, 0, 0, 0.045); border: 1px solid var(--line);
+}
+.side-persona strong { color: var(--ink); font-weight: 600; }
 [data-testid="stSidebar"] label, [data-testid="stSidebar"] .stSelectbox label,
 [data-testid="stSidebar"] .stMultiSelect label, [data-testid="stSidebar"] .stSlider label,
 [data-testid="stSidebar"] .stTextInput label {
@@ -1060,11 +1079,39 @@ def _sidebar_status(settings: Settings, service: SearchService, count: int) -> N
 
 def _sidebar_controls(
     settings: Settings, service: SearchService
-) -> tuple[dict, str]:
+) -> tuple[dict, str, DemoPersona | None]:
+    demo_persona: DemoPersona | None = None
     with st.sidebar:
         _sidebar_brand()
         count = service.store.count()
         _sidebar_status(settings, service, count)
+        if _demo_mode(settings):
+            policy = AccessPolicy.load(settings.access_policy_path)
+            default_persona = policy.persona()
+            labels = [persona.label for persona in policy.demo_personas]
+            st.markdown('<div class="side-label">Demo persona</div>', unsafe_allow_html=True)
+            selected_label = st.selectbox(
+                "Demo persona",
+                options=labels,
+                index=labels.index(default_persona.label),
+                key="persona_select",
+                label_visibility="collapsed",
+            )
+            demo_persona = next(
+                (persona for persona in policy.demo_personas if persona.label == selected_label),
+                default_persona,
+            )
+            previous = st.session_state.get(_DEMO_PERSONA_SESSION_KEY)
+            if previous != demo_persona.name:
+                st.session_state[_DEMO_PERSONA_SESSION_KEY] = demo_persona.name
+                if previous is not None:
+                    st.session_state.pop("answer_state", None)
+                    st.session_state.pop("search_state", None)
+            st.markdown(
+                '<div class="side-persona">Active persona: '
+                f"<strong>{esc(demo_persona.name)}</strong></div>",
+                unsafe_allow_html=True,
+            )
         st.markdown('<div class="side-label">Search</div>', unsafe_allow_html=True)
         default_mode = settings.retrieval_mode.lower()
         if default_mode not in MODE_LABELS:
@@ -1116,7 +1163,7 @@ def _sidebar_controls(
         "top_k": top_k,
         "sources": list(selected_sources),
     }
-    return opts, token
+    return opts, token, demo_persona
 
 
 def _auth_gate(error: str) -> None:
@@ -1533,7 +1580,7 @@ def main() -> None:
         except (AuthError, ValueError) as exc:
             oidc_error = f"OIDC is misconfigured: {exc}"
 
-    opts, token = _sidebar_controls(settings, service)
+    opts, token, demo_persona = _sidebar_controls(settings, service)
     auth = resolve_principal(settings, token)
     if settings.active_auth_mode == "oidc":
         if verifier is not None:
@@ -1554,7 +1601,7 @@ def main() -> None:
         else:
             _auth_gate(auth.error)
         return
-    principal = auth.principal
+    principal = demo_persona.principal() if demo_persona is not None else auth.principal
 
     ask_tab, search_tab, library_tab = st.tabs(["Ask", "Search", "Library"])
     with ask_tab:

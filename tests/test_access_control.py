@@ -27,6 +27,7 @@ ENG_DOC = "dsid_" + "e" * 32
 PUBLIC_DOC = "dsid_" + "p" * 32
 LEGAL_DOC = "dsid_" + "l" * 32
 OPEN_GITHUB_DOC = "dsid_" + "o" * 32
+ROOT = Path(__file__).resolve().parents[1]
 
 CORPUS = [
     {
@@ -93,6 +94,31 @@ def test_policy_maps_source_type_and_prefers_explicit_groups(tmp_path: Path) -> 
 def test_missing_policy_file_falls_back_to_public() -> None:
     policy = AccessPolicy.load("does/not/exist.json")
     assert policy.acl_for("github") == [ALL_GROUPS]
+
+
+def test_demo_personas_map_to_policy_groups() -> None:
+    policy = AccessPolicy.load(ROOT / "config" / "access_policy.json")
+    assert [persona.label for persona in policy.demo_personas] == [
+        "Alice (engineering)",
+        "Bob (sales)",
+        "Admin",
+    ]
+    personas = {persona.name: persona for persona in policy.demo_personas}
+    assert personas["Alice"].groups == frozenset({"group:engineering"})
+    assert personas["Bob"].groups == frozenset({"group:sales"})
+    assert personas["Admin"].groups == frozenset({ALL_GROUPS})
+    assert policy.persona().name == "Admin"
+    assert policy.persona().principal().sees_everything
+    assert personas["Alice"].principal() == Principal(
+        subject="alice", groups=frozenset({"group:engineering"})
+    )
+    assert personas["Bob"].principal().store_groups == ["group:all", "group:sales"]
+
+    policy_groups = set(policy.default_groups)
+    for groups in policy.source_type_groups.values():
+        policy_groups.update(groups)
+    for persona in policy.demo_personas:
+        assert persona.groups <= policy_groups
 
 
 def test_parse_access_tokens_keeps_group_colons() -> None:
@@ -224,6 +250,71 @@ def test_answer_cites_only_documents_the_caller_may_see(tmp_path: Path) -> None:
 
     engineer = service.answer(question, principal=ENGINEER)
     assert ENG_DOC in {c.doc_id for c in engineer.citations}
+    service.close()
+
+
+def test_same_sample_question_returns_different_sources_per_persona(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        openrouter_api_key="",
+        embedding_provider="hashing",
+        qdrant_url="",
+        qdrant_local_path=str(tmp_path / "qdrant"),
+        qdrant_collection="personas",
+        rerank_provider="lexical",
+        generation_provider="extractive",
+        access_policy_path=str(ROOT / "config" / "access_policy.json"),
+    )
+    sample_path = ROOT / "data" / "sample_docs.jsonl"
+    summary = ingest(
+        [sample_path], settings, recreate=True, spool_path=tmp_path / "spool.jsonl"
+    )
+    assert summary["documents"] == 12
+
+    policy = AccessPolicy.load(settings.access_policy_path)
+    alice = policy.persona("Alice").principal()
+    bob = policy.persona("Bob").principal()
+    admin = policy.persona("Admin").principal()
+    sample = [
+        json.loads(line)
+        for line in sample_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    engineering_id = next(
+        doc["doc_id"]
+        for doc in sample
+        if doc["source_type"] == "github" and "multipart" in doc["title"].lower()
+    )
+    sales_id = next(doc["doc_id"] for doc in sample if doc["source_type"] == "hubspot")
+
+    service = SearchService(settings)
+    engineering_question = "What is the default per-file upload size limit?"
+    alice_hits, _ = service.search(
+        engineering_question, mode="hybrid", principal=alice, rerank=False
+    )
+    bob_hits, _ = service.search(
+        engineering_question, mode="hybrid", principal=bob, rerank=False
+    )
+    admin_hits, _ = service.search(
+        engineering_question, mode="hybrid", principal=admin, rerank=False
+    )
+    assert engineering_id in doc_ids(alice_hits)
+    assert engineering_id not in doc_ids(bob_hits)
+    assert engineering_id in doc_ids(admin_hits)
+
+    sales_question = "Acme Corp renewal discount approval"
+    alice_sales, _ = service.search(
+        sales_question, mode="hybrid", principal=alice, rerank=False
+    )
+    bob_sales, _ = service.search(sales_question, mode="hybrid", principal=bob, rerank=False)
+    assert sales_id not in doc_ids(alice_sales)
+    assert sales_id in doc_ids(bob_sales)
+
+    alice_answer = service.answer(engineering_question, principal=alice)
+    bob_answer = service.answer(engineering_question, principal=bob)
+    assert engineering_id in {citation.doc_id for citation in alice_answer.citations}
+    assert engineering_id not in {citation.doc_id for citation in bob_answer.citations}
+    assert bob_answer.refused
     service.close()
 
 

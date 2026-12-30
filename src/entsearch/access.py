@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ALL_GROUPS = "group:all"
+DEFAULT_DEMO_PERSONA = "Admin"
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,29 @@ class Principal:
         if self.sees_everything:
             return None
         return sorted(set(self.groups) | {ALL_GROUPS})
+
+
+@dataclass(frozen=True)
+class DemoPersona:
+    """A switchable identity for the anonymous Streamlit demo workspace."""
+
+    name: str
+    groups: frozenset[str] = frozenset()
+    role: str = ""
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} ({self.role})" if self.role else self.name
+
+    def principal(self) -> Principal:
+        return Principal(subject=self.name.strip().lower(), groups=self.groups)
+
+
+DEFAULT_DEMO_PERSONAS: tuple[DemoPersona, ...] = (
+    DemoPersona(name="Alice", role="engineering", groups=frozenset({"group:engineering"})),
+    DemoPersona(name="Bob", role="sales", groups=frozenset({"group:sales"})),
+    DemoPersona(name="Admin", groups=frozenset({ALL_GROUPS})),
+)
 
 
 ADMIN = Principal(subject="admin", groups=frozenset({ALL_GROUPS}))
@@ -85,6 +109,7 @@ def parse_access_tokens(raw: str) -> dict[str, Principal]:
 class AccessPolicy:
     default_groups: tuple[str, ...] = (ALL_GROUPS,)
     source_type_groups: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    demo_personas: tuple[DemoPersona, ...] = DEFAULT_DEMO_PERSONAS
 
     @classmethod
     def load(cls, path: str | Path | None) -> AccessPolicy:
@@ -100,6 +125,7 @@ class AccessPolicy:
                 source.lower(): tuple(groups)
                 for source, groups in (data.get("source_type_groups") or {}).items()
             },
+            demo_personas=_parse_demo_personas(data.get("demo_personas")),
         )
 
     def acl_for(self, source_type: str, explicit: list[str] | None = None) -> list[str]:
@@ -108,3 +134,38 @@ class AccessPolicy:
             return sorted({group.strip() for group in explicit if group.strip()})
         groups = self.source_type_groups.get(source_type.lower(), self.default_groups)
         return sorted(groups)
+
+    def persona(self, name: str | None = None) -> DemoPersona:
+        """Return a demo persona by name, defaulting to Admin."""
+        wanted = (name or DEFAULT_DEMO_PERSONA).strip().lower()
+        for persona in self.demo_personas:
+            if persona.name.lower() == wanted:
+                return persona
+        for persona in self.demo_personas:
+            if persona.name.lower() == DEFAULT_DEMO_PERSONA.lower():
+                return persona
+        return self.demo_personas[0]
+
+
+def _parse_demo_personas(raw: object) -> tuple[DemoPersona, ...]:
+    if not isinstance(raw, list):
+        return DEFAULT_DEMO_PERSONAS
+    personas: list[DemoPersona] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        raw_groups = item.get("groups") or []
+        if not name or not isinstance(raw_groups, list):
+            continue
+        groups = frozenset(str(group).strip() for group in raw_groups if str(group).strip())
+        if not groups:
+            continue
+        personas.append(
+            DemoPersona(
+                name=name,
+                role=str(item.get("role") or "").strip(),
+                groups=groups,
+            )
+        )
+    return tuple(personas) or DEFAULT_DEMO_PERSONAS

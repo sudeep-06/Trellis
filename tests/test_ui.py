@@ -28,6 +28,7 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         "allow_anonymous": True,
         "upload_dir": str(tmp_path / "uploads"),
         "sample_corpus_path": str(ROOT / "data" / "sample_docs.jsonl"),
+        "access_policy_path": str(ROOT / "config" / "access_policy.json"),
     }
     defaults.update(overrides)
     return Settings(_env_file=None, **defaults)
@@ -311,6 +312,61 @@ def test_app_sample_workspace_then_answer(tmp_path: Path, monkeypatch) -> None:
     assert "answer-card" in page
     assert "10 MiB" in page
     assert "source-card" in page
+    assert "Citations verified" in page
+
+
+def test_sidebar_persona_selector_defaults_to_admin(tmp_path: Path, monkeypatch) -> None:
+    at = _app(tmp_path, monkeypatch)
+    assert not at.exception
+    persona = at.selectbox(key="persona_select")
+    assert persona.value == "Admin"
+    assert list(persona.options) == ["Alice (engineering)", "Bob (sales)", "Admin"]
+    page = _markdown(at)
+    assert "Demo persona" in page
+    assert "Active persona: <strong>Admin</strong>" in page
+
+
+def test_persona_switch_filters_sources_for_same_question(tmp_path: Path, monkeypatch) -> None:
+    at = _app(tmp_path, monkeypatch)
+    assert not at.exception
+    seed = next(button for button in at.button if button.label == "Load sample workspace")
+    seed.click().run()
+    assert not at.exception
+    question = "What is the default per-file upload size limit?"
+
+    at.selectbox(key="persona_select").set_value("Alice (engineering)").run()
+    assert not at.exception
+    assert "Active persona: <strong>Alice</strong>" in _markdown(at)
+    at.text_input(key="question_input").set_value(question)
+    ask = next(button for button in at.button if button.label == "Ask")
+    ask.click().run()
+    assert not at.exception
+    page = _markdown(at)
+    assert "10 MiB" in page
+    assert "Add multipart upload support" in page
+    assert "Citations verified" in page
+
+    at.selectbox(key="persona_select").set_value("Bob (sales)").run()
+    assert not at.exception
+    assert "Active persona: <strong>Bob</strong>" in _markdown(at)
+    assert '<section class="answer-card">' not in _markdown(at)
+    at.text_input(key="question_input").set_value(question)
+    ask = next(button for button in at.button if button.label == "Ask")
+    ask.click().run()
+    assert not at.exception
+    page = _markdown(at)
+    assert "Add multipart upload support" not in page
+    assert "Not in documents" in page
+
+    at.selectbox(key="persona_select").set_value("Admin").run()
+    assert not at.exception
+    assert "Active persona: <strong>Admin</strong>" in _markdown(at)
+    at.text_input(key="question_input").set_value(question)
+    ask = next(button for button in at.button if button.label == "Ask")
+    ask.click().run()
+    assert not at.exception
+    page = _markdown(at)
+    assert "Add multipart upload support" in page
     assert "Citations verified" in page
 
 
