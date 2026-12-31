@@ -6,14 +6,16 @@
     "linear": ["group:engineering"],
     "hubspot": ["group:sales"],
     "gmail": ["group:sales"],
-    "confluence": ["group:all"],
-    "google_drive": ["group:all"],
-    "slack": ["group:all"],
-    "fireflies": ["group:all"]
+    "confluence": ["group:support"],
+    "slack": ["group:support"],
+    "google_drive": ["group:hr"],
+    "fireflies": ["group:hr"]
   },
   "demo_personas": [
     {"name": "Alice", "role": "engineering", "groups": ["group:engineering"]},
     {"name": "Bob", "role": "sales", "groups": ["group:sales"]},
+    {"name": "HR", "groups": ["group:hr"]},
+    {"name": "Support", "groups": ["group:support"]},
     {"name": "Admin", "groups": ["group:all"]}
   ]
 }

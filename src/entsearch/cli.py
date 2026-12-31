@@ -112,6 +112,7 @@ def cmd_ask(args: argparse.Namespace) -> int:
                     "mode": result.mode,
                     "unverified": result.unverified,
                     "refused": result.refused,
+                    "access_restricted": result.access_restricted,
                     "usage": result.usage,
                 },
                 indent=2,

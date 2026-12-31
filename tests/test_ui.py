@@ -7,7 +7,8 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 
 from entsearch import ui
-from entsearch.access import ADMIN, ALL_GROUPS
+from entsearch.access import ADMIN, ALL_GROUPS, AccessPolicy
+from entsearch.answer import ACCESS_REFUSAL
 from entsearch.config import Settings
 from entsearch.models import AnswerResult, Citation
 from entsearch.openrouter import OpenRouterError
@@ -98,6 +99,9 @@ def test_status_pill_states() -> None:
     assert "Citations verified" in ui.status_pill(result())
     assert "Unverified" in ui.status_pill(result(citations=[], unverified=True))
     assert "Not in documents" in ui.status_pill(result(citations=[], refused=True))
+    assert "Outside access" in ui.status_pill(
+        result(citations=[], refused=True, access_restricted=True)
+    )
 
 
 def test_render_answer_contains_sources_and_escapes_documents() -> None:
@@ -129,6 +133,17 @@ def test_refusal_has_no_citation_chip_and_shows_notice() -> None:
     html = ui.render_answer_html(res, {})
     assert "Not in documents" in html
     assert "No indexed document supports this question" in html
+    assert "source-card" not in html
+
+
+def test_access_restricted_refusal_is_distinct_and_has_no_sources() -> None:
+    res = result(answer=ACCESS_REFUSAL, citations=[], refused=True, access_restricted=True)
+    html = ui.render_answer_html(res, {})
+    assert "Outside access" in html
+    assert "outside this persona&#x27;s access" in html
+    assert "Restricted documents were not retrieved or shown" in html
+    assert "Not in documents" not in html
+    assert "No indexed document supports this question" not in html
     assert "source-card" not in html
 
 
@@ -324,7 +339,13 @@ def test_sidebar_persona_selector_defaults_to_admin(tmp_path: Path, monkeypatch)
     assert not at.exception
     persona = at.selectbox(key="persona_select")
     assert persona.value == "Admin"
-    assert list(persona.options) == ["Alice (engineering)", "Bob (sales)", "Admin"]
+    assert list(persona.options) == [
+        "Alice (engineering)",
+        "Bob (sales)",
+        "HR",
+        "Support",
+        "Admin",
+    ]
     page = _markdown(at)
     assert "Demo persona" in page
     assert "Active persona: <strong>Admin</strong>" in page
@@ -364,7 +385,11 @@ def test_persona_switch_filters_sources_for_same_question(tmp_path: Path, monkey
     assert gold_title not in page
     assert '<span class="tag">github</span>' not in page
     assert '<section class="answer-card">' in page
-    assert "Citations verified" in page
+    assert "Outside access" in page
+    assert "outside this persona&#x27;s access" in page
+    assert "Citations verified" not in page
+    assert "Not in documents" not in page
+    assert '<article class="source-card"' not in page
 
     at.selectbox(key="persona_select").set_value("Admin").run()
     assert not at.exception
@@ -377,6 +402,61 @@ def test_persona_switch_filters_sources_for_same_question(tmp_path: Path, monkey
     assert gold_title in page
     assert '<span class="tag">github</span>' in page
     assert "Citations verified" in page
+
+
+def test_persona_suggestions_change_and_restricted_question_refuses_without_leaks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    at = _app(tmp_path, monkeypatch)
+    assert not at.exception
+    seed = next(button for button in at.button if button.label == "Load sample workspace")
+    seed.click().run()
+    assert not at.exception
+
+    policy = AccessPolicy.load(ROOT / "config" / "access_policy.json")
+
+    at.selectbox(key="persona_select").set_value("Alice (engineering)").run()
+    assert not at.exception
+    alice_page = _markdown(at)
+    assert "Active persona: <strong>Alice</strong>" in alice_page
+    alice_suggestions = ui.suggestions_for_persona(policy.persona("Alice"))
+    alice_labels = [
+        button.label for button in at.button if button.key and button.key.startswith("sugg_")
+    ]
+    assert set(alice_labels) == {item.text for item in alice_suggestions}
+    assert len(alice_labels) == 6
+    assert all("restricted" not in label.lower() for label in alice_labels)
+
+    restricted = alice_suggestions[4]
+    assert restricted.restricted is True
+    next(button for button in at.button if button.key == "sugg_4").click().run()
+    assert not at.exception
+    page = _markdown(at)
+    assert "Outside access" in page
+    assert "outside this persona&#x27;s access" in page
+    assert "Not in documents" not in page
+    assert '<article class="source-card"' not in page
+    assert "Marketplace technical evidence" not in page
+    assert "dsid_94f011e1d2d04c89a4edc1d68ed9d855" not in page
+
+    at.selectbox(key="persona_select").set_value("Bob (sales)").run()
+    assert not at.exception
+    bob_page = _markdown(at)
+    assert "Active persona: <strong>Bob</strong>" in bob_page
+    bob_suggestions = ui.suggestions_for_persona(policy.persona("Bob"))
+    bob_labels = [
+        button.label for button in at.button if button.key and button.key.startswith("sugg_")
+    ]
+    assert set(bob_labels) == {item.text for item in bob_suggestions}
+    assert set(bob_labels) != set(alice_labels)
+
+    next(button for button in at.button if button.key == "sugg_0").click().run()
+    assert not at.exception
+    page = _markdown(at)
+    assert "Citations verified" in page
+    assert '<article class="source-card"' in page
+    assert "NorthPoint Signalworks" in page
+    assert "Outside access" not in page
 
 
 def test_app_locked_workspace_shows_auth_gate(tmp_path: Path, monkeypatch) -> None:

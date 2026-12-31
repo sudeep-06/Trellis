@@ -28,14 +28,131 @@ from .oidc import AuthError, AuthRequest, OidcConfig, OidcLoginFlow, OidcVerifie
 from .openrouter import OpenRouterError
 from .service import SearchService
 
-SUGGESTED_QUESTIONS = [
-    "How is the baseline token cost computed for the per-span cost delta metric in the new tracing observability change?",
-    "What default lookahead window did the new predictive headroom autoscaling design choose for forecasting future load on dedicated capacity?",
-    "For the NorthPoint Signalworks dedicated pilot, what p95 latency target did they set for short chat interactions?",
-    "What support response time commitments did Acme approve for being shown in their AWS and Azure marketplace listing for incident priority levels?",
-    "How long is the validity period for the telemetry driven runbook author certification from the operator training bootcamp?",
-    "In the internal shiproom runner notes, what is the target time-to-recover threshold for a verified rollback in staging?",
-]
+
+@dataclass(frozen=True)
+class SuggestedQuestion:
+    text: str
+    restricted: bool = False
+
+
+Q_COST_DELTA = (
+    "How is the baseline token cost computed for the per-span cost delta metric in the new "
+    "tracing observability change?"
+)
+Q_HEADROOM = (
+    "What default lookahead window did the new predictive headroom autoscaling design choose "
+    "for forecasting future load on dedicated capacity?"
+)
+Q_NORTHPOINT = (
+    "For the NorthPoint Signalworks dedicated pilot, what p95 latency target did they set for "
+    "short chat interactions?"
+)
+Q_ACME_SUPPORT = (
+    "What support response time commitments did Acme approve for being shown in their AWS and "
+    "Azure marketplace listing for incident priority levels?"
+)
+Q_RUNBOOK_CERT = (
+    "How long is the validity period for the telemetry driven runbook author certification "
+    "from the operator training bootcamp?"
+)
+Q_SHIPROOM = (
+    "In the internal shiproom runner notes, what is the target time-to-recover threshold for a "
+    "verified rollback in staging?"
+)
+Q_UPLOAD_LIMITS = (
+    "What are the default size limits for file uploads and total request size for the new "
+    "multipart upload support on the OpenAI-compatible API endpoints?"
+)
+Q_PROPENSITY = (
+    "What are the initial weighting percentages for the signals used in the Model Resilience "
+    "Propensity Index, before the 4-week recalibration?"
+)
+Q_VELORA = (
+    "In the Velora AI Solutions opportunity, what requirement did their security team say was "
+    "non-negotiable before going live?"
+)
+Q_ZENDESK = (
+    "What KPI targets did the customer set for improving support ticket handling time and high "
+    "priority triage speed in their Zendesk automation pilot?"
+)
+Q_KEY_ROTATION = (
+    "In the key rotation runbook, what is the recommended default rotation interval for "
+    "per-tenant key encryption keys used to wrap data keys?"
+)
+Q_ONPREM_UPGRADE = (
+    "In the on-prem private upgrade deep dive with an air-gapped healthcare customer, what did "
+    "they describe as their current rollback approach when an upgrade goes wrong?"
+)
+Q_ONCALL_RUNBOOK = (
+    "When is the updated on-call runbook due to be pushed to Confluence, and what is the "
+    "Confluence path for the on-call runbook?"
+)
+Q_CGROUP = (
+    "Who owns the mixed-priority cgroup and soft-quota playbook for multi-tenant inference, "
+    "and what is the best email or Slack channel to contact for rollout coordination?"
+)
+Q_LOCAL_TELEMETRY = (
+    "What is the operator procedure to put a private deployment tenant into local-only "
+    "telemetry mode and how can you verify the mode afterward?"
+)
+Q_LOAD_BALANCER = (
+    "What was the temporary mitigation applied to the internal load balancer serving the "
+    "gen-infer VIPs around 03:40 UTC that immediately reduced TCP retransmits?"
+)
+
+PERSONA_SUGGESTIONS: dict[str, tuple[SuggestedQuestion, ...]] = {
+    "Alice": (
+        SuggestedQuestion(Q_COST_DELTA),
+        SuggestedQuestion(Q_HEADROOM),
+        SuggestedQuestion(Q_UPLOAD_LIMITS),
+        SuggestedQuestion(Q_PROPENSITY),
+        SuggestedQuestion(Q_ACME_SUPPORT, restricted=True),
+        SuggestedQuestion(Q_RUNBOOK_CERT, restricted=True),
+    ),
+    "Bob": (
+        SuggestedQuestion(Q_NORTHPOINT),
+        SuggestedQuestion(Q_ACME_SUPPORT),
+        SuggestedQuestion(Q_VELORA),
+        SuggestedQuestion(Q_ZENDESK),
+        SuggestedQuestion(Q_COST_DELTA, restricted=True),
+        SuggestedQuestion(Q_RUNBOOK_CERT, restricted=True),
+    ),
+    "HR": (
+        SuggestedQuestion(Q_SHIPROOM),
+        SuggestedQuestion(Q_KEY_ROTATION),
+        SuggestedQuestion(Q_ONPREM_UPGRADE),
+        SuggestedQuestion(Q_ONCALL_RUNBOOK),
+        SuggestedQuestion(Q_UPLOAD_LIMITS, restricted=True),
+        SuggestedQuestion(Q_RUNBOOK_CERT, restricted=True),
+    ),
+    "Support": (
+        SuggestedQuestion(Q_RUNBOOK_CERT),
+        SuggestedQuestion(Q_CGROUP),
+        SuggestedQuestion(Q_LOCAL_TELEMETRY),
+        SuggestedQuestion(Q_LOAD_BALANCER),
+        SuggestedQuestion(Q_UPLOAD_LIMITS, restricted=True),
+        SuggestedQuestion(Q_SHIPROOM, restricted=True),
+    ),
+    "Admin": (
+        SuggestedQuestion(Q_COST_DELTA),
+        SuggestedQuestion(Q_HEADROOM),
+        SuggestedQuestion(Q_NORTHPOINT),
+        SuggestedQuestion(Q_ACME_SUPPORT),
+        SuggestedQuestion(Q_RUNBOOK_CERT),
+        SuggestedQuestion(Q_SHIPROOM),
+    ),
+}
+
+# Kept as the default/Admin list for callers that just need suggestion text.
+SUGGESTED_QUESTIONS = [item.text for item in PERSONA_SUGGESTIONS["Admin"]]
+
+
+def suggestions_for_persona(persona: DemoPersona | None) -> tuple[SuggestedQuestion, ...]:
+    name = (persona.name if persona is not None else "Admin").strip().lower()
+    for label, suggestions in PERSONA_SUGGESTIONS.items():
+        if label.lower() == name:
+            return suggestions
+    return PERSONA_SUGGESTIONS["Admin"]
 
 CITE_RE = re.compile(r"\[(\d{1,2})\]")
 BULLET_RE = re.compile(r"^[-*•]\s+(.*)$")
@@ -162,6 +279,8 @@ def format_cost(usage: dict[str, float]) -> str:
 
 
 def status_pill(result: AnswerResult) -> str:
+    if result.access_restricted:
+        return '<span class="pill pill-amber"><i class="dot"></i>Outside access</span>'
     if result.refused:
         return '<span class="pill pill-muted"><i class="dot"></i>Not in documents</span>'
     if result.unverified:
@@ -198,9 +317,7 @@ def render_source_card(citation, full_text: str | None) -> str:
 
 def render_answer_html(result: AnswerResult, full_docs: dict[str, str]) -> str:
     body = format_answer_html(result.answer)
-    chips: list[str] = []
-    if not result.refused:
-        chips.append(status_pill(result))
+    chips: list[str] = [status_pill(result)]
     chips.append(f'<span class="meta-chip">{esc(short_model(result.model))}</span>')
     chips.append(f'<span class="meta-chip">{esc(MODE_LABELS.get(result.mode, result.mode))}</span>')
     chips.append(f'<span class="meta-chip">{round(result.total_latency_ms)} ms</span>')
@@ -210,12 +327,13 @@ def render_answer_html(result: AnswerResult, full_docs: dict[str, str]) -> str:
     cost = format_cost(result.usage)
     if cost:
         chips.append(f'<span class="meta-chip">{esc(cost)}</span>')
-    if result.refused:
-        chips.insert(
-            0, '<span class="pill pill-muted"><i class="dot"></i>Not in documents</span>'
-        )
     notices = ""
-    if result.unverified and not result.refused:
+    if result.access_restricted:
+        notices = (
+            '<div class="notice notice-amber">This question is outside this persona\'s '
+            "access. Restricted documents were not retrieved or shown.</div>"
+        )
+    elif result.unverified and not result.refused:
         notices = (
             '<div class="notice notice-amber">The model did not cite a source for this '
             "answer, so treat it as unverified.</div>"
@@ -225,10 +343,11 @@ def render_answer_html(result: AnswerResult, full_docs: dict[str, str]) -> str:
             '<div class="notice notice-muted">No indexed document supports this question, '
             "so the system declined to answer.</div>"
         )
+    is_refusal = result.refused or result.access_restricted
     card = (
         '<section class="answer-card">'
         '<div class="answer-head"><span class="eyebrow">Answer</span></div>'
-        f'<div class="answer-body{" refusal" if result.refused else ""}">{body}</div>'
+        f'<div class="answer-body{" refusal" if is_refusal else ""}">{body}</div>'
         f"{notices}"
         f'<div class="meta-row">{"".join(chips)}</div>'
         "</section>"
@@ -1238,6 +1357,7 @@ def _ask_tab(
     settings: Settings,
     principal: Principal,
     opts: dict,
+    demo_persona: DemoPersona | None = None,
 ) -> None:
     state = st.session_state.get("answer_state")
     has_index = service.store.count() > 0
@@ -1246,10 +1366,12 @@ def _ask_tab(
     if not state and has_index:
         st.markdown('<div class="suggest-label">Try asking</div>', unsafe_allow_html=True)
         cols = st.columns(2, gap="small")
-        for i, question in enumerate(SUGGESTED_QUESTIONS):
-            if cols[i % 2].button(question, key=f"sugg_{i}", use_container_width=True):
-                st.session_state.question_input = question
-                pending = question
+        for i, suggestion in enumerate(suggestions_for_persona(demo_persona)):
+            if cols[i % 2].button(
+                suggestion.text, key=f"sugg_{i}", use_container_width=True
+            ):
+                st.session_state.question_input = suggestion.text
+                pending = suggestion.text
 
     with (
         st.container(key="ask_box"),
@@ -1608,7 +1730,7 @@ def main() -> None:
 
     ask_tab, search_tab, library_tab = st.tabs(["Ask", "Search", "Library"])
     with ask_tab:
-        _ask_tab(service, settings, principal, opts)
+        _ask_tab(service, settings, principal, opts, demo_persona)
     with search_tab:
         _search_tab(service, settings, principal, opts)
     with library_tab:

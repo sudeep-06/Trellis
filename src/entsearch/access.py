@@ -70,6 +70,8 @@ class DemoPersona:
 DEFAULT_DEMO_PERSONAS: tuple[DemoPersona, ...] = (
     DemoPersona(name="Alice", role="engineering", groups=frozenset({"group:engineering"})),
     DemoPersona(name="Bob", role="sales", groups=frozenset({"group:sales"})),
+    DemoPersona(name="HR", groups=frozenset({"group:hr"})),
+    DemoPersona(name="Support", groups=frozenset({"group:support"})),
     DemoPersona(name="Admin", groups=frozenset({ALL_GROUPS})),
 )
 

@@ -87,6 +87,7 @@ class AnswerResponse(BaseModel):
     contexts: list[ChunkOut]
     unverified: bool
     refused: bool
+    access_restricted: bool = False
     latency_ms: dict[str, float]
     total_latency_ms: float
     model: str
@@ -445,6 +446,7 @@ def create_app() -> FastAPI:
             contexts=[_chunk_out(c) for c in result.contexts],
             unverified=result.unverified,
             refused=result.refused,
+            access_restricted=result.access_restricted,
             latency_ms=result.latency_ms,
             total_latency_ms=result.total_latency_ms,
             model=result.model,

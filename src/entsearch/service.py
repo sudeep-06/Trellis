@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .access import Principal
 from .answer import (
+    ACCESS_REFUSAL,
     REFUSAL,
     ExtractiveAnswerGenerator,
     build_context,
@@ -21,6 +22,24 @@ from .openrouter import client_from_settings
 from .rerank import get_reranker
 from .retrieve import Retriever
 from .store import ChunkStore
+from .text import tokenize
+
+ACCESS_PROBE_TOP_K = 20
+ACCESS_MIN_MATCHED_TERMS = 3
+ACCESS_MIN_COVERAGE = 0.45
+ACCESS_COVERAGE_RATIO = 1.4
+
+
+def _query_terms(question: str) -> list[str]:
+    return [t for t in dict.fromkeys(tokenize(question, drop_stopwords=True)) if len(t) > 2]
+
+
+def _coverage(terms: list[str], chunk: RetrievedChunk) -> tuple[int, float]:
+    if not terms:
+        return 0, 0.0
+    haystack = set(tokenize(f"{chunk.title}\n{chunk.text}", drop_stopwords=True))
+    matched = sum(1 for term in terms if term in haystack)
+    return matched, matched / len(terms)
 
 
 def _validate(
@@ -63,6 +82,50 @@ class SearchService:
             principal=principal,
         )
 
+    def _question_crosses_access_boundary(
+        self,
+        question: str,
+        *,
+        source_types: list[str] | None,
+        principal: Principal,
+    ) -> bool:
+        """Detect a strong match that only exists behind an inaccessible ACL.
+
+        The probe is unfiltered and lexical, but only a high-confidence score crosses
+        the boundary. Restricted chunks are inspected locally and never enter the
+        answer context, citations or response metadata.
+        """
+        terms = _query_terms(question)
+        if len(terms) < ACCESS_MIN_MATCHED_TERMS:
+            return False
+        probe, _ = self.retriever.search(
+            question,
+            mode="keyword",
+            top_k=ACCESS_PROBE_TOP_K,
+            source_types=source_types,
+            rerank=False,
+            principal=None,
+        )
+        restricted = [chunk for chunk in probe if not principal.can_read(chunk.acl)]
+        if not restricted:
+            return False
+        accessible = [chunk for chunk in probe if principal.can_read(chunk.acl)]
+        restricted_matched, restricted_coverage = max(
+            (_coverage(terms, chunk) for chunk in restricted),
+            key=lambda item: item[1],
+        )
+        if restricted_matched < ACCESS_MIN_MATCHED_TERMS:
+            return False
+        if restricted_coverage < ACCESS_MIN_COVERAGE:
+            return False
+        accessible_coverage = max(
+            (_coverage(terms, chunk)[1] for chunk in accessible),
+            default=0.0,
+        )
+        return accessible_coverage == 0.0 or (
+            restricted_coverage / accessible_coverage >= ACCESS_COVERAGE_RATIO
+        )
+
     def answer(
         self,
         question: str,
@@ -74,6 +137,25 @@ class SearchService:
         principal: Principal | None = None,
     ) -> AnswerResult:
         latencies: dict[str, float] = {}
+        if principal is not None and not principal.sees_everything:
+            start = time.perf_counter()
+            restricted = self._question_crosses_access_boundary(
+                question,
+                source_types=source_types,
+                principal=principal,
+            )
+            latencies["access_probe_ms"] = round((time.perf_counter() - start) * 1000, 2)
+            if restricted:
+                return AnswerResult(
+                    question=question,
+                    answer=ACCESS_REFUSAL,
+                    latency_ms=latencies,
+                    mode=(mode or self.settings.retrieval_mode),
+                    model=self.generator.name,
+                    refused=True,
+                    access_restricted=True,
+                )
+
         chunks, search_timings = self.search(
             question,
             mode=mode,

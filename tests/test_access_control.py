@@ -18,6 +18,7 @@ from entsearch.access import (
     TokenError,
     parse_access_tokens,
 )
+from entsearch.answer import ACCESS_REFUSAL, REFUSAL
 from entsearch.api import create_app
 from entsearch.config import Settings
 from entsearch.ingest import ingest
@@ -48,43 +49,54 @@ DEMO_SOURCE_GROUPS = {
     "linear": ["group:engineering"],
     "hubspot": ["group:sales"],
     "gmail": ["group:sales"],
-    "confluence": ["group:all"],
-    "google_drive": ["group:all"],
-    "slack": ["group:all"],
-    "fireflies": ["group:all"],
+    "google_drive": ["group:hr"],
+    "fireflies": ["group:hr"],
+    "confluence": ["group:support"],
+    "slack": ["group:support"],
 }
-DEMO_QUESTION_CASES = [
-    (
-        "Alice",
-        "How is the baseline token cost computed for the per-span cost delta metric in the new tracing observability change?",
-        "dsid_47fa00c889fb4446b0481efea384a7ce",
-    ),
-    (
-        "Alice",
-        "What default lookahead window did the new predictive headroom autoscaling design choose for forecasting future load on dedicated capacity?",
-        "dsid_d921e1d4282b45a7b4990e2366bedc05",
-    ),
-    (
-        "Bob",
-        "For the NorthPoint Signalworks dedicated pilot, what p95 latency target did they set for short chat interactions?",
-        "dsid_4b0f5e573e5e4ce8bbbcf370c3ea7eaa",
-    ),
-    (
-        "Bob",
-        "What support response time commitments did Acme approve for being shown in their AWS and Azure marketplace listing for incident priority levels?",
-        "dsid_94f011e1d2d04c89a4edc1d68ed9d855",
-    ),
-    (
-        "Alice",
-        "How long is the validity period for the telemetry driven runbook author certification from the operator training bootcamp?",
-        "dsid_46a4cb87db414e769f2df86f01626948",
-    ),
-    (
-        "Bob",
-        "In the internal shiproom runner notes, what is the target time-to-recover threshold for a verified rollback in staging?",
-        "dsid_5fc2dba9f6ac4af2b49b4f546a4298d0",
-    ),
-]
+# Gold doc id and whether the suggestion is deliberately restricted for that persona.
+DEMO_SUGGESTION_GOLDS = {
+    "Alice": [
+        ("dsid_47fa00c889fb4446b0481efea384a7ce", False),
+        ("dsid_d921e1d4282b45a7b4990e2366bedc05", False),
+        ("dsid_ae068ee4aa9640159427cd941bef0238", False),
+        ("dsid_8412db85d95a45f7bbfb14dacedb4d8b", False),
+        ("dsid_94f011e1d2d04c89a4edc1d68ed9d855", True),
+        ("dsid_46a4cb87db414e769f2df86f01626948", True),
+    ],
+    "Bob": [
+        ("dsid_4b0f5e573e5e4ce8bbbcf370c3ea7eaa", False),
+        ("dsid_94f011e1d2d04c89a4edc1d68ed9d855", False),
+        ("dsid_509b34ee9a334f68a693e61dfbf558c4", False),
+        ("dsid_398e6e782364403a9fcfc73cac68ac5c", False),
+        ("dsid_47fa00c889fb4446b0481efea384a7ce", True),
+        ("dsid_46a4cb87db414e769f2df86f01626948", True),
+    ],
+    "HR": [
+        ("dsid_5fc2dba9f6ac4af2b49b4f546a4298d0", False),
+        ("dsid_9eda2ec9cbda4188936246d888df1d0b", False),
+        ("dsid_9ed01291d81947f49500df5fb28ab724", False),
+        ("dsid_c054271735b541ba91e42c4dbe8a4883", False),
+        ("dsid_ae068ee4aa9640159427cd941bef0238", True),
+        ("dsid_46a4cb87db414e769f2df86f01626948", True),
+    ],
+    "Support": [
+        ("dsid_46a4cb87db414e769f2df86f01626948", False),
+        ("dsid_06682ba9559b4b2192ffe6dee7a7abba", False),
+        ("dsid_c198dbbcf28a4c73ad1d705809634176", False),
+        ("dsid_fa2d9f0bda0e4d6b9174ae6b15f7b37e", False),
+        ("dsid_ae068ee4aa9640159427cd941bef0238", True),
+        ("dsid_5fc2dba9f6ac4af2b49b4f546a4298d0", True),
+    ],
+    "Admin": [
+        ("dsid_47fa00c889fb4446b0481efea384a7ce", False),
+        ("dsid_d921e1d4282b45a7b4990e2366bedc05", False),
+        ("dsid_4b0f5e573e5e4ce8bbbcf370c3ea7eaa", False),
+        ("dsid_94f011e1d2d04c89a4edc1d68ed9d855", False),
+        ("dsid_46a4cb87db414e769f2df86f01626948", False),
+        ("dsid_5fc2dba9f6ac4af2b49b4f546a4298d0", False),
+    ],
+}
 
 CORPUS = [
     {
@@ -158,11 +170,15 @@ def test_demo_personas_map_to_policy_groups() -> None:
     assert [persona.label for persona in policy.demo_personas] == [
         "Alice (engineering)",
         "Bob (sales)",
+        "HR",
+        "Support",
         "Admin",
     ]
     personas = {persona.name: persona for persona in policy.demo_personas}
     assert personas["Alice"].groups == frozenset({"group:engineering"})
     assert personas["Bob"].groups == frozenset({"group:sales"})
+    assert personas["HR"].groups == frozenset({"group:hr"})
+    assert personas["Support"].groups == frozenset({"group:support"})
     assert personas["Admin"].groups == frozenset({ALL_GROUPS})
     assert policy.persona().name == "Admin"
     assert policy.persona().principal().sees_everything
@@ -170,6 +186,8 @@ def test_demo_personas_map_to_policy_groups() -> None:
         subject="alice", groups=frozenset({"group:engineering"})
     )
     assert personas["Bob"].principal().store_groups == ["group:all", "group:sales"]
+    assert personas["HR"].principal().store_groups == ["group:all", "group:hr"]
+    assert personas["Support"].principal().store_groups == ["group:all", "group:support"]
 
     policy_groups = set(policy.default_groups)
     for groups in policy.source_type_groups.values():
@@ -302,10 +320,15 @@ def test_answer_cites_only_documents_the_caller_may_see(tmp_path: Path) -> None:
     question = "What caused the misrouted shard traffic and how was it fixed?"
 
     sales = service.answer(question, principal=SALES)
-    assert ENG_DOC not in {c.doc_id for c in sales.citations}
-    assert ENG_DOC not in {c.doc_id for c in sales.contexts}
+    assert sales.refused is True
+    assert sales.access_restricted is True
+    assert sales.answer == ACCESS_REFUSAL
+    assert sales.citations == []
+    assert sales.contexts == []
+    assert sales.retrieved_doc_ids == []
 
     engineer = service.answer(question, principal=ENGINEER)
+    assert engineer.access_restricted is False
     assert ENG_DOC in {c.doc_id for c in engineer.citations}
     service.close()
 
@@ -344,7 +367,7 @@ def test_demo_corpus_maps_sources_counts_and_persona_visibility(tmp_path: Path) 
         for source, count in DEMO_SOURCE_COUNTS.items()
         if DEMO_SOURCE_GROUPS[source] != [ALL_GROUPS]
     )
-    assert restricted == 168
+    assert restricted == 300
     assert summary["restricted_documents"] == restricted
 
     policy = AccessPolicy.load(settings.access_policy_path)
@@ -353,43 +376,78 @@ def test_demo_corpus_maps_sources_counts_and_persona_visibility(tmp_path: Path) 
     } == DEMO_SOURCE_GROUPS
 
     by_id = {row["doc_id"]: row for row in rows}
-    assert all(gold_id in by_id for _, _, gold_id in DEMO_QUESTION_CASES)
-    assert len(ui.SUGGESTED_QUESTIONS) == 6
-    assert set(ui.SUGGESTED_QUESTIONS) == {
-        question for _, question, _ in DEMO_QUESTION_CASES
-    }
-
-    alice = policy.persona("Alice").principal()
-    bob = policy.persona("Bob").principal()
-    admin = policy.persona("Admin").principal()
-    service = SearchService(settings)
-    for persona_name, question, gold_id in DEMO_QUESTION_CASES:
-        answer = service.answer(question, principal=policy.persona(persona_name).principal())
-        assert gold_id in {citation.doc_id for citation in answer.citations}
-        assert not answer.refused
-
-    for _, question, gold_id in DEMO_QUESTION_CASES:
-        groups = set(DEMO_SOURCE_GROUPS[by_id[gold_id]["source_type"]])
-        for principal in (alice, bob, admin):
+    assert set(ui.PERSONA_SUGGESTIONS) == set(DEMO_SUGGESTION_GOLDS)
+    suggestion_texts: dict[str, tuple[str, ...]] = {}
+    for persona_name, expected in DEMO_SUGGESTION_GOLDS.items():
+        suggestions = ui.suggestions_for_persona(policy.persona(persona_name))
+        assert len(suggestions) == 6
+        assert len({item.text for item in suggestions}) == 6
+        suggestion_texts[persona_name] = tuple(item.text for item in suggestions)
+        if persona_name == "Admin":
+            assert all(not item.restricted for item in suggestions)
+        else:
+            assert [item.restricted for item in suggestions] == [
+                False,
+                False,
+                False,
+                False,
+                True,
+                True,
+            ]
+        principal = policy.persona(persona_name).principal()
+        for suggestion, (gold_id, is_restricted) in zip(suggestions, expected):
+            assert suggestion.restricted is is_restricted
+            assert gold_id in by_id
+            groups = set(DEMO_SOURCE_GROUPS[by_id[gold_id]["source_type"]])
             allowed = (
                 principal.sees_everything
                 or ALL_GROUPS in groups
                 or bool(principal.groups & groups)
             )
-            hits, _ = service.search(
-                question, mode="hybrid", principal=principal, rerank=False
-            )
-            assert (gold_id in doc_ids(hits)) is allowed
+            assert allowed is not is_restricted
+    assert len(set(suggestion_texts.values())) == len(suggestion_texts)
 
-    engineering_question, engineering_id = (
-        DEMO_QUESTION_CASES[0][1],
-        DEMO_QUESTION_CASES[0][2],
-    )
-    sales_question, sales_id = DEMO_QUESTION_CASES[2][1], DEMO_QUESTION_CASES[2][2]
-    bob_engineering = service.answer(engineering_question, principal=bob)
-    alice_sales = service.answer(sales_question, principal=alice)
-    assert engineering_id not in {citation.doc_id for citation in bob_engineering.citations}
-    assert sales_id not in {citation.doc_id for citation in alice_sales.citations}
+    service = SearchService(settings)
+    for persona_name, expected in DEMO_SUGGESTION_GOLDS.items():
+        principal = policy.persona(persona_name).principal()
+        suggestions = ui.suggestions_for_persona(policy.persona(persona_name))
+        for suggestion, (gold_id, is_restricted) in zip(suggestions, expected):
+            answer = service.answer(suggestion.text, principal=principal)
+            if is_restricted:
+                assert answer.refused is True
+                assert answer.access_restricted is True
+                assert answer.answer == ACCESS_REFUSAL
+                assert answer.citations == []
+                assert answer.contexts == []
+                assert answer.retrieved_doc_ids == []
+                gold_doc = by_id[gold_id]
+                assert gold_id not in answer.answer
+                assert gold_doc["title"] not in answer.answer
+            else:
+                assert answer.refused is False
+                assert answer.access_restricted is False
+                assert gold_id in {citation.doc_id for citation in answer.citations}
+
+    for persona_name in ("Alice", "Bob", "HR", "Support"):
+        principal = policy.persona(persona_name).principal()
+        answer = service.answer("What is the capital of France?", principal=principal)
+        assert answer.refused is True
+        assert answer.access_restricted is False
+        assert answer.answer == REFUSAL
+
+    alice = policy.persona("Alice").principal()
+    bob = policy.persona("Bob").principal()
+    cost_question = ui.suggestions_for_persona(policy.persona("Alice"))[0].text
+    cost_id = DEMO_SUGGESTION_GOLDS["Alice"][0][0]
+    acme_question = ui.suggestions_for_persona(policy.persona("Bob"))[0].text
+    acme_id = DEMO_SUGGESTION_GOLDS["Bob"][0][0]
+    bob_engineering = service.answer(cost_question, principal=bob)
+    alice_sales = service.answer(acme_question, principal=alice)
+    assert bob_engineering.access_restricted is True
+    assert alice_sales.access_restricted is True
+    assert cost_id not in bob_engineering.retrieved_doc_ids
+    assert acme_id not in alice_sales.retrieved_doc_ids
+    assert bob_engineering.citations == [] and alice_sales.citations == []
     service.close()
 
 
@@ -453,8 +511,12 @@ def test_api_token_scopes_search_and_answer(tmp_path: Path, monkeypatch) -> None
             headers={"Authorization": "Bearer sales-token"},
         )
         assert sales.status_code == 200
-        assert ENG_DOC not in {c["doc_id"] for c in sales.json()["citations"]}
-        assert ENG_DOC not in {c["doc_id"] for c in sales.json()["contexts"]}
+        assert sales.json()["access_restricted"] is True
+        assert sales.json()["refused"] is True
+        assert sales.json()["answer"] == ACCESS_REFUSAL
+        assert sales.json()["citations"] == []
+        assert sales.json()["contexts"] == []
+        assert ENG_DOC not in sales.json()["answer"]
 
         sales_search = client.post(
             "/search",

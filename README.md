@@ -29,9 +29,9 @@ Live OpenRouter inference is the remaining step and needs an API key.**
 | Streamlit UI | **Complete** | Trellis landing page + Apple-style Ask / Search / Library workspace in `streamlit_app.py` + `src/entsearch/ui.py`, including **How it works** flow buttons on both. Desktop and mobile layouts verified in Chrome (Playwright screenshots, zero console errors). |
 | Standalone landing page | **Complete** | `landing/index.html` — static Trellis landing page with the same design system, an interactive **How it works** flow toggle, answer preview and workspace CTA (`?app=` override for deployment URLs). |
 | API and CLI | **Complete** | FastAPI service is JSON-only (`/health`, `/search`, `/answer`, `/documents/{doc_id}`, `/`); CLI gained `entsearch ui`; text/Markdown/JSONL uploads are supported. |
-| Access control | **Complete** | Retrieval-time ACL filter + post-retrieval check, fail-closed by default, token gate in the UI/API. |
-| Sample workspace | **Complete** | `data/demo_docs.jsonl`: 300 documents across 9 EnterpriseRAG-Bench sources — Confluence, GitHub, Jira, HubSpot, Google Drive, Linear, Fireflies, Gmail and Slack. |
-| Tests and lint | **Complete** | `uv run pytest` → **146 passed** offline; `uv run ruff check src tests scripts streamlit_app.py` → clean. |
+| Access control | **Complete** | Retrieval-time ACL filter + post-retrieval check + explicit access-restricted refusal for other teams' questions, fail-closed by default, token gate in the UI/API. |
+| Sample workspace | **Complete** | `data/demo_docs.jsonl`: 300 documents across 9 EnterpriseRAG-Bench sources — Confluence, GitHub, Jira, HubSpot, Google Drive, Linear, Fireflies, Gmail and Slack. Demo personas: Alice (engineering), Bob (sales), HR, Support and Admin. |
+| Tests and lint | **Complete** | `uv run pytest` → **148 passed** offline; `uv run ruff check src tests scripts streamlit_app.py` → clean. |
 | Live OpenRouter calls | **Pending API key** | No `OPENROUTER_API_KEY` was available in the build environment. Keyless requests were checked live (401 handling verified); request/response shapes are covered with `httpx.MockTransport`. |
 
 ### What changed in this phase
@@ -140,9 +140,12 @@ for the full interactive product.
 
 The workspace has three segmented tabs:
 
-- **Ask** — suggested questions, a single large search field, an answer card with citation
-  chips, verification pill, latency/token/cost metadata, cited source cards with expandable
-  full documents, and a Markdown export button.
+- **Ask** — persona-specific suggested questions (four answerable from that persona's
+  sources and, for non-admin personas, two from another team's restricted sources), a single
+  large search field, an answer card with citation chips, verification pill,
+  latency/token/cost metadata, cited source cards with expandable full documents, and a
+  Markdown export button. Restricted questions return an explicit “outside this persona's
+  access” refusal without titles, snippets, citations or context.
 - **Search** — inspect the raw ranked chunks (title, source, score, text) that the answer
   engine reads, with expandable full chunks.
 - **Library** — index summary, upload Markdown / text / JSONL files, and load or reset the
@@ -310,8 +313,16 @@ Two layers, both required:
 
 Documents get their ACL from `config/access_policy.json` (`source_type_groups`) or an
 explicit `allowed_groups` field. `group:all` marks public documents and is also the admin
-marker. Malformed `ACCESS_TOKENS` or invalid OIDC settings stop startup rather than
-failing open.
+marker. The demo policy maps GitHub, Jira and Linear to `group:engineering`; HubSpot and
+Gmail to `group:sales`; Google Drive and Fireflies to `group:hr`; and Confluence and Slack
+to `group:support`. The demo personas are Alice (engineering), Bob (sales), HR, Support and
+Admin (sees everything).
+
+When a non-admin question strongly matches documents behind another team's ACL, the answer
+service refuses with `ACCESS_REFUSAL` (`access_restricted=true`, `refused=true`) instead of
+a generic not-found response. The refusal carries no citations, contexts or retrieved doc
+ids, and the UI labels it **Outside access** rather than **Not in documents**. Malformed
+`ACCESS_TOKENS` or invalid OIDC settings stop startup rather than failing open.
 
 ### Enterprise IAM (Keycloak OIDC / SAML 2.0)
 
@@ -544,7 +555,7 @@ The suite is fully offline:
   `tests/test_citations.py`, `tests/test_metrics.py` — pipeline, ACL, chunking, citation and
   metric tests.
 
-Current result: **146 passed**, `ruff` clean; `terraform validate` and
+Current result: **148 passed**, `ruff` clean; `terraform validate` and
 `helm lint` / `kubeconform` clean.
 
 ## Project structure
@@ -579,7 +590,7 @@ docs/ingestion-queue.md       PostgreSQL/Celery operations and job lifecycle
 docs/connectors.md            OAuth, webhook and ACL setup for all four connectors
 docs/eks-deployment.md        EKS Terraform, Helm, Qdrant StatefulSet and CI/CD operations
 .streamlit/config.toml        Light Apple-style theme and server defaults
-tests/                        Offline pytest suite (146 tests)
+tests/                        Offline pytest suite (148 tests)
 Dockerfile, docker-compose.yml, requirements.txt
 .github/workflows/            ci.yml, terraform-plan.yml, deploy-staging.yml
 infra/terraform/              EKS, RDS, ElastiCache, EFS, ECR, IRSA, add-ons

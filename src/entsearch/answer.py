@@ -25,6 +25,10 @@ SENTENCE = re.compile(r"(?<=[.!?])\s+")
 DOCUMENT_BLOCK = re.compile(r'<document id="(\d+)"[^>]*>\n(.*?)\n</document>', re.DOTALL)
 
 REFUSAL = "I could not find this in the indexed documents."
+ACCESS_REFUSAL = (
+    "This question is outside this persona's access. The documents that answer it "
+    "are restricted for the current role."
+)
 
 SYSTEM_PROMPT = """You answer questions about a company's internal documents.
 
@@ -81,13 +85,17 @@ def user_prompt(question: str, context: str) -> str:
     return f"CONTEXT\n\n{context}\n\nQUESTION\n{question}\n\nAnswer with citations."
 
 
+def is_access_refusal(answer: str) -> bool:
+    return answer.strip().lower().startswith(ACCESS_REFUSAL.rstrip(".").lower())
+
+
 def is_refusal(answer: str) -> bool:
     """True when the model (or the offline fallback) declined to answer.
 
     A refusal has no citations by design, so it must not be treated as an uncited
     answer, and it must not trigger the strict retry.
     """
-    return answer.strip().lower().startswith(REFUSAL.rstrip(".").lower())
+    return answer.strip().lower().startswith(REFUSAL.rstrip(".").lower()) or is_access_refusal(answer)
 
 
 def enforce_citations(answer: str, citations: list[Citation]) -> tuple[str, list[Citation], bool]:
