@@ -11,7 +11,7 @@
 
 </div>
 
-Uploading trellis-raea-final.mp4…
+https://github.com/user-attachments/assets/91314a1f-4440-4a05-a6ca-80d4cf6a6fd2
 
 > **About the name:** Trellis is the product and repository name.
 > The Python package (`entsearch`), CLI command (`entsearch`), and default Qdrant collection
